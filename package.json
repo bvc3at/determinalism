@@ -45,7 +45,7 @@
     "build": "npm run clean && tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && npm run typecheck && node --test --test-force-exit \"test/**/*.test.ts\"",
+    "test": "npm run build && npm run typecheck && node --test --test-force-exit \"test/**/*.test.ts\" \"examples/*.test.ts\"",
     "test:offline": "npm run build && npm run typecheck && node --test --test-force-exit \"test/*.test.ts\"",
     "test:package": "node dev/scripts/test-package.ts"
   },
