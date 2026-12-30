@@ -22,19 +22,28 @@ version. Do not move a tag that is already pushed.
 
 ## First release
 
-npm accepts a trusted publisher only for a package that exists, so the first version is published by hand.
+Publish the first version by hand. Set up trusted publishing when you are ready to release the next
+version.
 
-1. Remove `"private": true` from `package.json`, and replace the installation section of the README with
+1. Remove `"private": true` from `package.json` and replace the installation section of the README with
    `npm install --save-dev determinalism`.
-2. Check which email address your npm account shows. npm publishes it with the package.
-3. Create the version with `just release <version>`.
-4. Publish it from the clean checkout: `npm login`, then `npm publish`.
-5. Push the commit and the tag. The workflow sees that the version exists, skips the npm step, and drafts the
-   GitHub release.
-6. Allow the workflow to stage later versions:
+2. Commit both changes and land them on `main`. Wait for green CI. Check that `git status --short` shows
+   no changes before running `just release`. Cocogitto stops if the working tree is dirty.
+3. Check which email address your npm account shows. npm publishes it with the package.
+4. Create the version with `just release <version>`. Review the commit and tag.
+5. From the clean checkout, run `npm login` and then `npm publish`.
+6. Push the commit and tag together. The workflow sees that the version exists, skips the npm step and
+   drafts the GitHub release. Review and publish the draft.
 
-   ```sh
-   npm trust github determinalism --file release.yml --repo bvc3at/determinalism --env npm --allow-stage-publish
-   ```
+## Before the first automated release
 
-7. In the GitHub settings, limit the environment `npm` to tags that match `v*`.
+In the GitHub settings, limit the `npm` environment to tags that match `v*`. When you are ready to
+publish the next version, allow the workflow to stage packages.
+
+```sh
+npm trust github determinalism --file release.yml --repo bvc3at/determinalism --env npm --allow-stage-publish
+```
+
+npm requires a [first successful publish within two days](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
+of creating the configuration. Complete the [release steps](#publish-a-version) within that window,
+including approval on npm. If the configuration expires, delete it and create a new one.
