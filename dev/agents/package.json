@@ -1,0 +1,9 @@
+{
+  "name": "determinalism-agents",
+  "private": true,
+  "description": "Agent CLI versions that CI tests. Dependabot updates them.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "@openai/codex": "0.180.0"
+  }
+}
