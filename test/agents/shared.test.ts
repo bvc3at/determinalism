@@ -78,20 +78,25 @@ describe("real agents", { concurrency: 2 }, () => {
     });
 
     // Without its own limit, a broken timeout would block the whole suite.
-    test(`${name} is stopped on timeout together with its command`, { timeout: 30_000 }, async (t) => {
+    test(`${name} is stopped on timeout together with its command`, { timeout: 60_000 }, async (t) => {
       // An unusual duration identifies the command in the process list.
       const duration = `${60_000 + process.pid}.${name === "codex" ? 1 : 2}`;
       const command = `echo started > started.txt; sleep ${duration}`;
       const model = scenario([shell(command), reply("DONE")]);
-      const run = agent.run({ model, prompt: "Go", timeoutMs: 4_000 });
-      const { result } = await failure(t, run);
+      const timeOut = async (timeoutMs: number) => {
+        const { result } = await failure(t, agent.run({ model, prompt: "Go", timeoutMs }));
+        return { result, started: existsSync(join(result.artifacts.workspace, "started.txt")) };
+      };
+      // On a busy machine, an agent can need longer than the short limit to start its command.
+      let { result, started } = await timeOut(4_000);
+      if (!started) ({ result, started } = await timeOut(25_000));
       assert.deepEqual(
         result.issues.map(({ code }) => code),
         ["timeout", "missing-step"],
       );
       assert.deepEqual(result.journal.map(({ outcome }) => outcome.kind), ["step"]);
       // Otherwise the command may never have run, and its absence below would prove nothing.
-      assert.ok(existsSync(join(result.artifacts.workspace, "started.txt")));
+      assert.ok(started);
       const processes = execFileSync("ps", ["-axo", "command="], { encoding: "utf8" });
       assert.ok(!processes.includes(`sleep ${duration}`));
       assert.equal(existsSync(result.sandboxRoot), false);
