@@ -207,14 +207,25 @@ for (const [name, items, code] of wrongResults) {
   });
 }
 
-test("a command that is still running does not count as finished", async (t) => {
-  const model = await start(t, codexProfile, SHELL);
-  await model.send(codexRequest(user(PROMPT)));
-  const running = "Process running with session ID 7\nOutput:\nOK";
-  const item = { type: "function_call_output", call_id: "call_a", output: running };
-  await model.send(codexRequest(user(PROMPT), call("call_a"), item));
-  assert.deepEqual(model.codes(), ["unexpected-result", "missing-step"]);
-});
+const unfinished: [string, string][] = [
+  ["that is still running", "Process running with session ID 7\nOutput:\nOK"],
+  ["without an exit status", "OK"],
+];
+for (const [name, text] of unfinished) {
+  for (const expectError of [false, true]) {
+    test(`a command ${name} is not finished, expectError: ${expectError}`, async (t) => {
+      const steps = [shell("printf OK", { id: "call_a", expect: "OK", expectError }), reply("DONE")];
+      const model = await start(t, codexProfile, scenario(steps));
+      await model.send(codexRequest(user(PROMPT)));
+      const item = { type: "function_call_output", call_id: "call_a", output: text };
+      const response = await model.send(codexRequest(user(PROMPT), call("call_a"), item));
+      assert.equal(response.status, 400);
+      assert.doesNotMatch(response.text, /DONE/);
+      assert.deepEqual(model.codes(), ["unexpected-result", "missing-step"]);
+      assert.match(model.verify().issues[0]!.message, /has no exit status/);
+    });
+  }
+}
 
 test("a resumed conversation can reuse a call ID from its history", async (t) => {
   const model = await start(t, codexProfile, SHELL);

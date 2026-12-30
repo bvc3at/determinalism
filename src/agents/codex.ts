@@ -80,17 +80,17 @@ export const codexProfile: AgentProfile = {
   },
 };
 
-/** Codex reports the exit status as text above the output of a command. */
+/**
+ * Codex reports the exit status as text above the output of a command. It is absent while the command
+ * is still running, and then `isError` stays undefined.
+ */
 function withExitStatus(request: ModelRequest): ModelRequest {
   return {
     ...request,
     toolResults: request.toolResults.map((result) => {
       const header = result.output.split(/^Output:$/m, 1)[0]!;
       const exitCode = /^Process exited with code (-?\d+)$/m.exec(header)?.[1];
-      if (exitCode !== undefined) return { ...result, isError: exitCode !== "0" };
-      // The command outlived the longest wait, so its result is incomplete.
-      if (/^Process running with session ID /m.test(header)) return { ...result, isError: true };
-      return result;
+      return exitCode === undefined ? result : { ...result, isError: exitCode !== "0" };
     }),
   };
 }

@@ -279,6 +279,14 @@ function findResultMismatch(
   if (results.length > 1) {
     return unexpected(`it returns ${describeResults(results)}, but only "${callId}" was called`);
   }
+  if (step.type === "shell" && result.isError === undefined) {
+    return {
+      code: "unexpected-result",
+      message:
+        `the result of "${callId}" has no exit status, so the command did not finish. ` +
+        `Output: ${quote(result.output)}`,
+    };
+  }
   const expectError = step.expectError ?? false;
   if (result.isError !== undefined && result.isError !== expectError) {
     return {
