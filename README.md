@@ -69,10 +69,12 @@ last step must be a `reply`, which ends the turn.
 
 Every tool step accepts these options:
 
-- `expect`: text that the tool result must contain.
+- `expect`: text that the tool result must contain. It must not be empty. The whole result is searched,
+  and for Codex commands that includes the status lines above the output.
 - `expectError`: set it to `true` when the call is supposed to fail. By default, a failed call fails
   the run. This check needs an agent that reports the status. Codex reports it only for commands.
-- `id`: the call ID. The default is generated from the step number, so it is the same in every run.
+- `id`: the call ID. The default is generated from the step number, so it is the same in every run. An ID
+  is unique in the scenario and has 1 to 64 letters, digits, `_` or `-`.
 
 ### Run options
 
