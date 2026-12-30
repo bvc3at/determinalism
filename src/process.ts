@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { access, readdir, readlink, stat } from "node:fs/promises";
+import { access, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -177,12 +177,14 @@ async function findOwned(
   sandboxRoot: string,
   tracked: ReadonlyMap<number, ProcessInfo>,
 ): Promise<ProcessInfo[]> {
-  const [processes, inSandbox] = await Promise.all([listProcesses(), listWorkingIn(sandboxRoot)]);
+  const processes = await listProcesses();
+  const isInSandbox = ({ cwd }: LiveProcess) =>
+    cwd !== undefined && (cwd === sandboxRoot || cwd.startsWith(sandboxRoot + sep));
   const owned = new Set<number>([leader]);
   for (const info of processes) {
     const known = tracked.get(info.pid);
     // The group must match too, in case the system reused the process ID.
-    if (info.pgid === leader || inSandbox.has(info.pid) || known?.pgid === info.pgid) {
+    if (info.pgid === leader || isInSandbox(info) || known?.pgid === info.pgid) {
       owned.add(info.pid);
     }
   }
@@ -193,38 +195,57 @@ async function findOwned(
   return processes.filter((info) => owned.has(info.pid));
 }
 
-async function listProcesses(): Promise<ProcessInfo[]> {
-  const { stdout } = await run("ps", ["-axo", "pid=,ppid=,pgid=,stat="], { maxBuffer: 1 << 24 });
-  return stdout
+interface LiveProcess extends ProcessInfo {
+  /** Undefined when the system does not reveal it, for example for other users' processes. */
+  cwd: string | undefined;
+}
+
+function listProcesses(): Promise<LiveProcess[]> {
+  return process.platform === "linux" ? listFromProc() : listWithTools();
+}
+
+async function listFromProc(): Promise<LiveProcess[]> {
+  const pids = (await readdir("/proc")).filter((entry) => /^\d+$/.test(entry));
+  const processes = await Promise.all(
+    pids.map(async (pid) => {
+      const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
+      if (stat === undefined) return [];
+      // The command name is in parentheses and can contain spaces and parentheses itself.
+      const [state, ppid, pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (state === "Z") return [];
+      const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => undefined);
+      return [{ pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), cwd }];
+    }),
+  );
+  return processes.flat();
+}
+
+async function listWithTools(): Promise<LiveProcess[]> {
+  const options = { maxBuffer: 1 << 24 };
+  const user = String(process.getuid!());
+  const [ps, lsof] = await Promise.all([
+    run("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat="], options),
+    // lsof exits with 1 when it cannot inspect some process, and its output is still valid.
+    run("/usr/sbin/lsof", ["-w", "-a", "-u", user, "-d", "cwd", "-Fpn"], options).catch(
+      (error: { stdout?: string }) => ({ stdout: error.stdout ?? "" }),
+    ),
+  ]);
+  const directories = new Map<number, string>();
+  let current = 0;
+  for (const line of lsof.stdout.split("\n")) {
+    if (line.startsWith("p")) current = Number(line.slice(1));
+    else if (line.startsWith("n")) directories.set(current, line.slice(1));
+  }
+  return ps.stdout
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
     .filter((fields) => fields.length === 4 && !fields[3]!.startsWith("Z"))
-    .map(([pid, ppid, pgid]) => ({ pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid) }));
-}
-
-async function listWorkingIn(directory: string): Promise<Set<number>> {
-  const isInside = (path: string) => path === directory || path.startsWith(directory + sep);
-  const pids = new Set<number>();
-  if (process.platform === "linux") {
-    for (const entry of await readdir("/proc")) {
-      if (!/^\d+$/.test(entry)) continue;
-      const path = await readlink(`/proc/${entry}/cwd`).catch(() => "");
-      if (isInside(path)) pids.add(Number(entry));
-    }
-    return pids;
-  }
-  const args = ["-w", "-a", "-u", String(process.getuid!()), "-d", "cwd", "-Fpn"];
-  // lsof exits with 1 when it cannot inspect some process, and its output is still valid.
-  const stdout = await run("/usr/sbin/lsof", args, { maxBuffer: 1 << 24 }).then(
-    (result) => result.stdout,
-    (error: { stdout?: string }) => error.stdout ?? "",
-  );
-  let pid = 0;
-  for (const line of stdout.split("\n")) {
-    if (line.startsWith("p")) pid = Number(line.slice(1));
-    else if (line.startsWith("n") && isInside(line.slice(1))) pids.add(pid);
-  }
-  return pids;
+    .map(([pid, ppid, pgid]) => ({
+      pid: Number(pid),
+      ppid: Number(ppid),
+      pgid: Number(pgid),
+      cwd: directories.get(Number(pid)),
+    }));
 }
 
 function signalGroup(pid: number | undefined, name: NodeJS.Signals): void {

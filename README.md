@@ -143,8 +143,8 @@ looks like a supported one. No test contacts a live model or reads your credenti
 
 ## Limitations
 
-- Verified on macOS (x86_64) with Codex 0.180.0 and Claude Code 2.1.358. Linux is implemented but not
-  tested. Windows is not supported.
+- Verified on macOS (x86_64) with Codex 0.180.0 and Claude Code 2.1.358. On Linux, only the tests
+  without agent CLIs were run. Windows is not supported.
 - Network isolation relies on proxy variables that point to a closed port. The operating system does
   not enforce it, so a client that ignores them can still reach the network.
 - Machine-wide agent settings that an administrator installed still apply.
