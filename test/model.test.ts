@@ -27,10 +27,18 @@ async function start(
     background,
   });
   t.after(() => server.stop());
-  const send = async (body: unknown, path = profile.endpoint, key = API_KEY) => {
+  const send = async (
+    body: unknown,
+    path = profile.endpoint,
+    headers: Record<string, string> = {},
+  ) => {
     const response = await fetch(server.url + path, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${API_KEY}`,
+        ...headers,
+      },
       body: typeof body === "string" ? body : JSON.stringify(body),
     });
     return { status: response.status, text: await response.text() };
@@ -66,6 +74,17 @@ const claudeRequest = (...messages: Item[]) => ({
   tools: ["Write", "Read", "Bash"].map((name) => ({ name, input_schema: { type: "object" } })),
 });
 
+const claudeUser = (...content: Item[]): Item => ({ role: "user", content });
+const claudeCall = (id: string): Item => ({
+  role: "assistant",
+  content: [{ type: "tool_use", id, name: "Bash", input: {} }],
+});
+const claudeOutput = (id: string, text: string): Item => ({
+  type: "tool_result",
+  tool_use_id: id,
+  content: text,
+});
+
 const SHELL = scenario([shell("printf OK", { id: "call_a", expect: "OK" }), reply("DONE")]);
 
 test("a complete exchange has no issues", async (t) => {
@@ -74,6 +93,66 @@ test("a complete exchange has no issues", async (t) => {
   const last = await model.send(codexRequest(user(PROMPT), call("call_a"), output("call_a", "OK")));
   assert.match(last.text, /DONE/);
   assert.deepEqual(model.verify().issues, []);
+});
+
+// The two requests of a complete exchange with the SHELL scenario.
+const exchanges: [AgentProfile, unknown, unknown][] = [
+  [
+    codexProfile,
+    codexRequest(user(PROMPT)),
+    codexRequest(user(PROMPT), call("call_a"), output("call_a", "OK")),
+  ],
+  [
+    claudeProfile,
+    claudeRequest(claudeUser({ type: "text", text: PROMPT })),
+    claudeRequest(
+      claudeUser({ type: "text", text: PROMPT }),
+      claudeCall("call_a"),
+      claudeUser(claudeOutput("call_a", "OK")),
+    ),
+  ],
+];
+for (const [profile, first, last] of exchanges) {
+  test(`${profile.name}: a result that arrives before its call does not release the reply`, async (t) => {
+    const model = await start(t, profile, SHELL);
+    const early = await model.send(last);
+    assert.equal(early.status, profile.rejectStatus);
+    assert.doesNotMatch(early.text, /DONE/);
+    assert.match((await model.send(first)).text, /call_a/);
+    assert.match((await model.send(last)).text, /DONE/);
+    assert.deepEqual(model.codes(), ["unexpected-request"]);
+  });
+
+  test(`${profile.name}: AIMock test IDs do not make a step available again`, async (t) => {
+    const model = await start(t, profile, SHELL);
+    const { status } = await model.send(first);
+    const header = await model.send(first, profile.endpoint, { "x-test-id": "other" });
+    const query = await model.send(first, `${profile.endpoint}?testId=other`);
+    assert.deepEqual(
+      [status, header.status, query.status],
+      [200, profile.rejectStatus, profile.rejectStatus],
+    );
+    assert.deepEqual(model.codes(), ["duplicate-step", "duplicate-step", "missing-step"]);
+  });
+}
+
+test("the result of a later call does not complete the current call", async (t) => {
+  const steps = scenario([
+    shell("printf A", { id: "call_a" }),
+    shell("printf B", { id: "call_b" }),
+    reply("DONE"),
+  ]);
+  const model = await start(t, codexProfile, steps);
+  const first = [user(PROMPT), call("call_a")];
+  await model.send(codexRequest(user(PROMPT)));
+  const skipped = await model.send(codexRequest(...first, call("call_b"), output("call_b", "B")));
+  assert.equal(skipped.status, 400);
+  assert.doesNotMatch(skipped.text, /DONE/);
+  const second = [...first, output("call_a", "A")];
+  assert.match((await model.send(codexRequest(...second))).text, /"call_id":"call_b"/);
+  const last = codexRequest(...second, call("call_b"), output("call_b", "B"));
+  assert.match((await model.send(last)).text, /DONE/);
+  assert.deepEqual(model.codes(), ["wrong-call-id"]);
 });
 
 test("skipped steps are reported", async (t) => {
@@ -185,7 +264,9 @@ test("a request to an unknown path is reported", async (t) => {
 
 test("a credential other than the dummy key is reported without its value", async (t) => {
   const model = await start(t, codexProfile, scenario([reply("DONE")]));
-  await model.send(codexRequest(user(PROMPT)), "/v1/responses", "real-secret");
+  await model.send(codexRequest(user(PROMPT)), "/v1/responses", {
+    authorization: "Bearer real-secret",
+  });
   assert.deepEqual(model.codes(), ["credentials"]);
   assert.doesNotMatch(JSON.stringify(model.verify()), /real-secret/);
 });

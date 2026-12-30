@@ -96,7 +96,6 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     outcome: Outcome,
     response: FixtureResponse,
     matches: (request: ModelRequest) => boolean,
-    once: boolean,
   ) => {
     const fixture: Fixture = {
       match: {
@@ -104,7 +103,6 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
           const request = profile.parseRequest(sent?.body);
           return request !== undefined && matches(request);
         },
-        ...(once ? { sequenceIndex: 0 } : {}),
       },
       response,
     };
@@ -112,12 +110,19 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     mock.addFixture(fixture);
   };
 
+  // Only the next step can be served. AIMock evaluates every rule at most once per request and
+  // synchronously, so simultaneous requests cannot take the same step. One request cannot match two
+  // adjacent steps either, because call IDs are unique.
+  let next = 0;
   plan.forEach((planned, index) => {
     addRule(
       { kind: "step", step: index + 1, action: planned.action },
       toResponse(planned),
-      (request) => findMismatch(plan, index, request, prompt) === undefined,
-      true,
+      (request) => {
+        if (index !== next || findMismatch(plan, index, request, prompt)) return false;
+        next += 1;
+        return true;
+      },
     );
   });
   for (const rule of [...profile.background, ...(options.background ?? [])]) {
@@ -125,7 +130,6 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
       { kind: "background", rule: rule.name },
       { content: rule.reply },
       (request) => request.tools.length === 0 && request.text.includes(rule.textIncludes),
-      false,
     );
   }
   const rejection: Fixture = {
