@@ -84,7 +84,7 @@ Every tool step accepts these options:
 | `files` | Files to create in the workspace, by relative path |
 | `args`, `env` | Extra arguments and environment variables for the agent |
 | `binary` | Path or name of the executable. Default: `codex` or `claude` from `PATH` |
-| `timeoutMs` | Time limit for the agent. Default: 60 seconds |
+| `timeoutMs` | Time limit for the agent process in milliseconds. Default: 60 seconds. Setup and cleanup take extra time, so give an outer test timeout some margin |
 | `artifactsDir` | An empty or new directory for the saved files. Default: a new temp directory |
 | `background` | Extra optional requests to accept, as `{ name, textIncludes, reply }` |
 
