@@ -165,6 +165,54 @@ function trackLeader(pid: number): void {
   });
 }
 
+export interface OwnedProcess {
+  /** Remembers the processes of the leader. After its end, their parent does not lead to them any more. */
+  track(): Promise<void>;
+  /** Stops the process group and the remembered processes at once. */
+  kill(): void;
+  /** Stops everything that belongs to the process. Explains what it could not stop. */
+  release(): Promise<string[]>;
+}
+
+/** Takes responsibility for a process group that another library started. */
+export function ownProcess(leader: number, sandboxRoot: string): OwnedProcess {
+  trackLeader(leader);
+  let cleanupError: string | undefined;
+  const tracked = new Map<number, ProcessInfo>();
+  const scope: Scope = {
+    leader,
+    sandboxRoot,
+    tracked,
+    onIncomplete: (reason) => (cleanupError = reason),
+  };
+  const kill = () => {
+    signalGroup(leader, "SIGKILL");
+    for (const { pid } of tracked.values()) signal(pid, "SIGKILL");
+  };
+  return {
+    track: async () => {
+      try {
+        for (const info of await findOwned(scope)) tracked.set(info.pid, info);
+      } catch (error) {
+        cleanupError = (error as Error).message;
+      }
+    },
+    kill,
+    release: async () => {
+      let survivors: number[] = [];
+      try {
+        survivors = await killOwned(scope);
+      } catch (error) {
+        cleanupError = (error as Error).message;
+        kill();
+      } finally {
+        leaders.delete(leader);
+      }
+      return describeLeftovers({ survivors, cleanupError });
+    },
+  };
+}
+
 /** Finds an executable by path or by name on PATH. */
 export async function resolveExecutable(nameOrPath: string): Promise<string> {
   const candidates = nameOrPath.includes(sep)

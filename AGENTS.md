@@ -38,7 +38,7 @@ Run one test file with `npm run build && node --test test/run.test.ts`. Tests im
 
 - TypeScript with erasable syntax only, because Node.js runs the tests without a build step.
 - Formatting and lint rules are in `biome.json`. Do not format by hand.
-- A new runtime dependency needs a good reason. The package has only one.
+- A new runtime dependency needs a good reason. The terminal driver is optional for consumers.
 - Public types must not need `@types/node`. `just test-package` checks this.
 - Comments explain why, not what. Name the behavior of the CLI or the system that makes the code necessary.
 - Error messages name the problem and, if possible, the solution. They are part of the product.

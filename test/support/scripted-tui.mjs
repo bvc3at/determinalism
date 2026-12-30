@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+// Stands in for the Codex TUI in tests of the terminal driver. It draws the same parts of the screen:
+// earlier output, the prompt sign, the input area, and a status line with the title of the session.
+// SCRIPTED_TUI selects the behavior. The default is a correct run.
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+if (process.argv.includes("--version")) {
+  console.log("scripted-tui 1.0.0");
+  process.exit(0);
+}
+
+const mode = process.env.SCRIPTED_TUI ?? "correct";
+const config = readFileSync(join(process.env.CODEX_HOME, "config.toml"), "utf8");
+const endpoint = `${/^base_url = "(.+)"$/m.exec(config)[1]}/responses`;
+writeFileSync("environment.json", JSON.stringify(process.env));
+writeFileSync("arguments.json", JSON.stringify(process.argv.slice(2)));
+writeFileSync("pid.json", JSON.stringify(process.pid));
+
+// The banner has the words that the tests also expect as new output.
+const conversation = ["  Scripted TUI. An earlier session ended with ALL-DONE."];
+let input = "";
+let status = "  ? for shortcuts";
+let question;
+
+function draw() {
+  const lines = [...conversation, ""];
+  if (question) lines.push(...question);
+  else
+    lines.push(
+      ...`› ${input || "Ask anything"}`.split("\n").map((line, i) => (i === 0 ? line : `  ${line}`)),
+      "",
+      status,
+    );
+  process.stdout.write(
+    `\x1b[?2026h\x1b[H\x1b[2J${lines.slice(-process.stdout.rows).join("\r\n")}\x1b[?2026l`,
+  );
+}
+
+async function send(messages, tools = [{ type: "function", name: "exec_command", parameters: {} }]) {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${process.env.DETERMINALISM_API_KEY}`,
+    },
+    body: JSON.stringify({ model: "scripted", input: messages, tools }),
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(`model error ${response.status}: ${body.error.message}`);
+  return body.output;
+}
+
+const user = (content) => ({ role: "user", content });
+let answer;
+
+async function submit(prompt) {
+  if (mode === "ignores-enter") return;
+  input = "";
+  // The echo arrives later than the empty input area, and it is wrapped by the terminal width.
+  draw();
+  await delay(150);
+  conversation.push("", ...`› ${prompt}`.split("\n").map((line, i) => (i === 0 ? line : `  ${line}`)));
+  draw();
+  if (mode === "crashes") process.exit(7);
+  const title = `Generate a concise, single-line task title.\n\nUser prompt:\n${prompt}`;
+  const nameSession = async () => {
+    const [item] = await send([user(title)], []);
+    status = `  determinalism default · ${JSON.parse(item.content[0].text).title} ALL-DONE`;
+  };
+  // Real agents do not wait for the title, so it can arrive while a question is open.
+  if (mode === "late-title") delay(600).then(nameSession).then(draw);
+  else await nameSession();
+  const [call] = (await send([user(prompt)])).filter(({ type }) => type === "function_call");
+  const { cmd } = JSON.parse(call.arguments);
+  if (config.includes('"on-request"')) {
+    question = [
+      "  Would you like to run the following command?",
+      `  $ ${cmd}`,
+      "",
+      "› 1. Yes, proceed (y)",
+      "  2. No (esc)",
+    ];
+    // Real agents ignore keys for a moment after the question appears.
+    const listensAt = Date.now() + (mode === "late-title" ? 1_500 : 250);
+    draw();
+    const approved = await new Promise(
+      (resolve) => (answer = (key) => Date.now() > listensAt && resolve(key === "\r")),
+    );
+    question = undefined;
+    answer = undefined;
+    if (!approved) {
+      conversation.push("", "■ Conversation interrupted");
+      draw();
+      return;
+    }
+  }
+  if (mode === "hangs") {
+    conversation.push("• Running");
+    draw();
+    return;
+  }
+  writeFileSync("ran.txt", cmd);
+  const output = mode === "wrong-output" ? "nothing" : "PROOF";
+  const result = {
+    type: "function_call_output",
+    call_id: call.call_id,
+    output: `Process exited with code 0\nOutput:\n${output}`,
+  };
+  const [message] = (await send([user(prompt), call, result])).filter(({ type }) => type === "message");
+  await delay(150);
+  conversation.push("", `• ${message.content[0].text}`);
+  draw();
+}
+
+/** The text of a bracketed paste. Undefined for other input. */
+function pasted(data) {
+  const [start, end] = ["\x1b[200~", "\x1b[201~"];
+  const from = data.indexOf(start);
+  const to = data.indexOf(end, from + start.length);
+  return from === -1 || to === -1 ? undefined : data.slice(from + start.length, to);
+}
+
+function receive(data) {
+  const paste = pasted(data);
+  if (answer) answer(data);
+  else if (paste !== undefined) {
+    input = paste.replaceAll("\r", "\n");
+    draw();
+  } else if (data === "\x03") {
+    if (mode !== "ignores-quit") process.exit(0);
+  } else if (data === "\r" && input !== "") {
+    submit(input).catch((error) => {
+      conversation.push("", `■ ${error.message}`);
+      draw();
+    });
+  }
+}
+
+process.stdin.setRawMode(true).setEncoding("utf8");
+if (mode !== "never-reads") process.stdin.on("data", receive);
+process.stdout.on("resize", draw);
+process.stdout.write("\x1b[?1049h\x1b[?2004h");
+if (mode === "ends-at-once") {
+  console.log("no terminal for you");
+  process.exit(3);
+}
+if (mode === "detaches") {
+  // A command in its own session that also left the workspace.
+  const { pid } = spawn("sleep", ["120"], { cwd: "/", detached: true, stdio: "ignore" });
+  writeFileSync("command.json", JSON.stringify(pid));
+}
+draw();
+// Without a reader, only a timer keeps the process alive.
+if (mode === "never-reads") setInterval(() => {}, 1_000);
+if (mode !== "never-ready") {
+  await delay(Number(process.env.READY_MS ?? 200));
+  status = "  determinalism default · /workspace";
+  draw();
+}

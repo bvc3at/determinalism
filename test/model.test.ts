@@ -27,12 +27,13 @@ async function start(
   profile: AgentProfile,
   model: Scenario,
   background: BackgroundRule[] = [],
+  { prompt }: { prompt: string | undefined } = { prompt: PROMPT },
 ) {
   const server = await startModel({
     scenario: model,
     profile,
     workspace: "/workspace",
-    prompt: PROMPT,
+    prompt,
     apiKey: API_KEY,
     background,
   });
@@ -99,6 +100,27 @@ test("a complete exchange has no issues", async (t) => {
   const last = await model.send(codexRequest(user(PROMPT), call("call_a"), output("call_a", "OK")));
   assert.match(last.text, /DONE/);
   assert.deepEqual(model.verify().issues, []);
+});
+
+test("no step is served before the prompt is known, and only this prompt counts", async (t) => {
+  const model = await start(t, codexProfile, SHELL, [], { prompt: undefined });
+  const early = await model.send(codexRequest(user(PROMPT)));
+  assert.equal(early.status, codexProfile.rejectStatus);
+  const reason = () => model.verify().issues[0]?.message;
+  const before = reason();
+  assert.match(before ?? "", /no prompt was sent yet/);
+
+  model.expectPrompt(PROMPT);
+  assert.equal(reason(), before);
+  const other = await model.send(codexRequest(user("Something else")));
+  assert.equal(other.status, codexProfile.rejectStatus);
+  assert.match((await model.send(codexRequest(user(PROMPT)))).text, /"call_id":"call_a"/);
+  const outcomes = model.verify().journal.map(({ outcome }) => outcome);
+  assert.deepEqual(outcomes, [
+    { kind: "rejected" },
+    { kind: "rejected" },
+    { kind: "step", step: 1, action: "shell" },
+  ]);
 });
 
 // The two requests of a complete exchange with the SHELL scenario.

@@ -7,6 +7,7 @@ import type { SessionArtifacts } from "./artifacts.ts";
 import type { Issue, JournalRecord } from "./model.ts";
 import { findProcessesInside } from "./process.ts";
 import {
+  checkPrompt,
   cleanupIssue,
   describeFailure,
   type ModelSessionOptions,
@@ -101,6 +102,7 @@ export async function openExternal(
   profile: AgentProfile,
   options: OpenOptions & { withAgent: boolean },
 ): Promise<ExternalSession> {
+  checkPrompt(options.prompt);
   // The version check already knows the address, so events can arrive before the file has a path.
   let events: string | undefined;
   const early: string[] = [];
@@ -123,6 +125,7 @@ export async function openExternal(
   };
   const prepared = await prepareSession(profile, {
     ...options,
+    permissions: "scenario",
     onEvent: (event) => saveEvent(`${JSON.stringify(event)}\n`),
   });
   const { sandbox, server, env, agent, apiKey } = prepared;

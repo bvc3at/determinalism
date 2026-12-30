@@ -5,6 +5,7 @@ import type { Issue, JournalRecord } from "./model.ts";
 import { checkTimeout, describeLeftovers, runProcess } from "./process.ts";
 import type { Scenario } from "./scenario.ts";
 import {
+  checkPrompt,
   cleanupIssue,
   describeFailure,
   type OpenOptions,
@@ -53,7 +54,12 @@ export class RunError extends Error {
 export async function runHeadless(profile: AgentProfile, options: RunOptions): Promise<RunResult> {
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
   checkTimeout(timeoutMs);
-  const session = await prepareSession(profile, { ...options, withAgent: true });
+  checkPrompt(options.prompt);
+  const session = await prepareSession(profile, {
+    ...options,
+    withAgent: true,
+    permissions: "scenario",
+  });
   const { binary, version } = session.agent!;
   const artifacts: Artifacts = Object.assign(session.artifacts, {
     stdout: join(session.artifacts.dir, "stdout.log"),

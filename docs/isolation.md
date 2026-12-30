@@ -3,8 +3,10 @@
 By default, Determinalism configures the agent to use a local model and temporary settings. You can
 run a test without signing in. The agent and its tools still run on your machine.
 
-**Scripted commands are real.** Codex runs them in its own `workspace-write` sandbox. Claude Code runs
-them with your permissions, so script only commands that you would run yourself.
+**Scripted commands are real.** Codex normally uses its `workspace-write` sandbox. In a
+[terminal session](terminal.md) with `permissions: "ask"`, an approved Codex `shell()` command runs
+outside that sandbox. Claude Code runs commands with your permissions. Only approve commands you
+would run yourself.
 
 ## What a run gets
 

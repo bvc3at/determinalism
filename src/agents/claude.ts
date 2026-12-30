@@ -36,7 +36,7 @@ export const claudeProfile: AgentProfile = {
     }
   },
 
-  async configure({ modelUrl, apiKey, home, workspace, tools }) {
+  async configure({ modelUrl, apiKey, home, workspace, tools, permissions }) {
     const configDir = join(home, ".claude");
     await mkdir(configDir, { recursive: true });
     const save = (name: string, value: object) =>
@@ -50,7 +50,11 @@ export const claudeProfile: AgentProfile = {
     // In auto mode, a model decides about permissions, and a scenario has no such model. Claude also
     // offers that mode on its first start unless it is disabled.
     await save("settings.json", {
-      permissions: { defaultMode: "default", disableAutoMode: "disable", allow: tools },
+      permissions: {
+        defaultMode: "default",
+        disableAutoMode: "disable",
+        allow: permissions === "scenario" ? tools : [],
+      },
     });
     return {
       env: {
@@ -84,7 +88,37 @@ export const claudeProfile: AgentProfile = {
       }
     },
   }),
+
+  terminal: {
+    promptSign: "❯",
+    isReady: (lines) => findInput(lines) !== undefined,
+    findInput,
+    collapsedPaste: /\[Pasted text #\d+[^\]]*\]/,
+    findPermission,
+    approveKey: "Enter",
+    denyKey: "Escape",
+    quitKeys: ["Ctrl+C", "Ctrl+C", "Ctrl+C"],
+  },
 };
+
+/**
+ * An open question replaces the input area. Above an input area, it is only text that quotes a question.
+ * The question can wrap, and it can have the name of a file with a question mark. The last question counts.
+ */
+function findPermission(screen: string): string | undefined {
+  const [open] =
+    /^ *Do you want to\s(?:[^?]|\?(?!\n))*\?\n *❯ 1\. Yes(?!.*^─{10}[^\n]*\n❯).*/ms.exec(screen) ?? [];
+  // An earlier line, such as one of the prompt, can start with the same words.
+  return open && (findPermission(open.slice(open.indexOf("\n") + 1)) ?? open);
+}
+
+/** The input area starts with a horizontal rule. No other prompt sign is directly below one. */
+function findInput(lines: readonly string[]): number | undefined {
+  const index = lines.findLastIndex(
+    (line, position) => line.startsWith("❯") && /^─{10}/.test(lines[position - 1] ?? ""),
+  );
+  return index === -1 ? undefined : index - 1;
+}
 
 /**
  * The whole message is a <session> block with the conversation and the instruction after it. Other
