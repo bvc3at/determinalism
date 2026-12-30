@@ -48,6 +48,10 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
     [{ model: scenario([write("a.txt", "a"), reply("DONE")]) }, /codex has no native tool for "write"/],
     [{ files: { a: "", "a/b": "" } }, /Cannot create the sandbox: /],
     [{ artifactsDir: notExecutable }, /Cannot create the artifact directory: /],
+    // Variables that isolate the run. Other names stay allowed.
+    [{ env: { HOME: temporary, TZ: "UTC", CUSTOM: "1" } }, /"env" cannot replace HOME\. /],
+    [{ env: { CODEX_HOME: temporary, https_proxy: "" } }, /cannot replace CODEX_HOME, https_proxy\. /],
+    [{ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9" } }, /cannot replace ANTHROPIC_BASE_URL\. /, claude],
     // Plain objects that scenario() did not check.
     [{ model: { steps: [] } }, /needs at least one step/],
     [{ model: { steps: [shell("true")] } }, /the last step must be a reply/],

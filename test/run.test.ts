@@ -95,6 +95,13 @@ describe("headless runs", { concurrency: 4 }, () => {
     assert.deepEqual(Object.keys(environment).filter((name) => !allowed.test(name)), []);
   });
 
+  test("the caller can replace defaults that do not isolate the run", async (t) => {
+    const env = { SCRIPTED_AGENT: "correct", TZ: "Asia/Tokyo", CUSTOM: "1" };
+    const { artifacts } = cleanUp(t, await codex.run(options("correct", { env })));
+    const environment = JSON.parse(readFileSync(join(artifacts.workspace, "environment.json"), "utf8"));
+    assert.deepEqual([environment.TZ, environment.CUSTOM], ["Asia/Tokyo", "1"]);
+  });
+
   const failures: [string, string, string[]][] = [
     ["a skipped step", "stops-early", ["missing-step"]],
     ["a repeated request", "duplicate", ["duplicate-step", "exit", "missing-step"]],

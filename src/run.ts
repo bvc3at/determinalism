@@ -11,6 +11,8 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 /** Largest delay that Node.js timers support. */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const API_KEY = "determinalism-dummy-key";
+/** Defaults that the caller may replace, because they do not isolate the run. */
+const REPLACEABLE = new Set(["PATH", "SHELL", "LANG", "TZ", "NO_COLOR"]);
 
 export interface RunOptions {
   /** What the model does. */
@@ -21,7 +23,10 @@ export interface RunOptions {
   files?: Readonly<Record<string, string>>;
   /** Extra command-line arguments for the agent. */
   args?: readonly string[];
-  /** Extra environment variables. The agent sees no other variable of the caller except PATH. */
+  /**
+   * Extra environment variables. The agent sees no other variable of the caller except PATH.
+   * Variables that isolate the run, such as HOME, cannot be replaced.
+   */
   env?: Readonly<Record<string, string>>;
   /** Extra optional requests to accept, next to the ones that the agent profile knows. */
   background?: readonly BackgroundRule[];
@@ -109,7 +114,14 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
           extraArgs: options.args ?? [],
         }),
       );
-      const env = { ...sandbox.env, ...launch.env, ...options.env };
+      const defaults = { ...sandbox.env, ...launch.env };
+      const reserved = Object.keys(options.env ?? {}).filter(
+        (name) => Object.hasOwn(defaults, name) && !REPLACEABLE.has(name),
+      );
+      if (reserved.length > 0) {
+        throw new SetupError(`"env" cannot replace ${reserved.join(", ")}. The run needs its own values.`);
+      }
+      const env = { ...defaults, ...options.env };
       const version = await readVersion(binary, sandbox.workspace, env, sandbox.root);
       const artifacts = await prepare(
         "create the artifact directory",
