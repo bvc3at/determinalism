@@ -5,7 +5,7 @@ import { claudeProfile } from "../src/agents/claude.ts";
 import { codexProfile } from "../src/agents/codex.ts";
 import type { AgentProfile, BackgroundRule } from "../src/agents/profile.ts";
 import { startModel } from "../src/model.ts";
-import { read, reply, scenario, shell, write, type Scenario } from "../src/scenario.ts";
+import { read, reply, scenario, shell, tool, write, type Scenario } from "../src/scenario.ts";
 
 const API_KEY = "dummy";
 const PROMPT = "Check status";
@@ -375,6 +375,38 @@ test("callers can allow more background requests", async (t) => {
   assert.deepEqual(model.verify().issues, []);
 });
 
+/** The tool calls in a Claude response that is not streamed. */
+const claudeCalls = (response: string): Item[] =>
+  JSON.parse(response).content.filter((block: Item) => block.type === "tool_use");
+
+const NATIVE_INPUT = { plan: [{ step: "Look", done: false }], note: 'a "quoted" word' };
+const NATIVE = scenario([tool("custom_tool", NATIVE_INPUT, { id: "call_n" }), reply("DONE")]);
+
+test("codex: a native tool call is passed on unchanged", async (t) => {
+  const model = await start(t, codexProfile, NATIVE);
+  const { text } = await model.send({
+    ...codexRequest(user(PROMPT)),
+    stream: false,
+    tools: [{ type: "function", name: "custom_tool", parameters: {} }],
+  });
+  const calls = JSON.parse(text).output.filter((item: Item) => item.type === "function_call");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "custom_tool");
+  assert.equal(calls[0].call_id, "call_n");
+  assert.deepEqual(JSON.parse(calls[0].arguments), NATIVE_INPUT);
+});
+
+test("claude: a native tool call is passed on unchanged", async (t) => {
+  const model = await start(t, claudeProfile, NATIVE);
+  const { text } = await model.send({
+    ...claudeRequest(claudeUser({ type: "text", text: PROMPT })),
+    tools: [{ name: "custom_tool", input_schema: { type: "object" } }],
+  });
+  assert.deepEqual(claudeCalls(text), [
+    { type: "tool_use", name: "custom_tool", id: "call_n", input: NATIVE_INPUT },
+  ]);
+});
+
 test("Claude file steps use absolute paths and check the error flag", async (t) => {
   const steps = scenario([
     write("notes/moon.md", "moon", { id: "w" }),
@@ -401,10 +433,10 @@ test("Claude file steps use absolute paths and check the error flag", async (t) 
   });
   assert.match((await model.send(claudeRequest(prompt))).text, /\/workspace\/notes\/moon\.md/);
   assert.equal((await model.send(claudeRequest(prompt, use("w"), result("w", true)))).status, 413);
-  assert.match(
-    (await model.send(claudeRequest(prompt, use("w"), result("w", false)))).text,
-    /\/workspace\/missing\.md/,
-  );
+  const second = await model.send(claudeRequest(prompt, use("w"), result("w", false)));
+  assert.deepEqual(claudeCalls(second.text), [
+    { type: "tool_use", name: "Read", id: "r", input: { file_path: "/workspace/missing.md" } },
+  ]);
   const history = [prompt, use("w"), result("w", false), use("r")];
   assert.equal((await model.send(claudeRequest(...history, result("r", false)))).status, 413);
   assert.match((await model.send(claudeRequest(...history, result("r", true)))).text, /DONE/);
