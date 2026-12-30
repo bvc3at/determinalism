@@ -1,0 +1,118 @@
+---
+import { Code } from "astro:components";
+import type scenes from "../demo/scenes.json";
+import { codeTheme } from "../lib/code-theme.ts";
+import { type AgentId, modelLines, testLines } from "../lib/snippets.ts";
+import Recording from "./Recording.astro";
+
+interface Props {
+  id: string;
+  title: string;
+  scene: (typeof scenes)[keyof typeof scenes];
+  note: string;
+  /** What is special about one of the agents. */
+  remarks?: Partial<Record<AgentId, string>>;
+}
+const { id, title, scene, note, remarks = {} } = Astro.props;
+
+const files = import.meta.glob<string>("../demo/*.cast", {
+  query: "?url",
+  import: "default",
+  eager: true,
+});
+const agents = (Object.keys(scene.recordings) as AgentId[]).map((agent) => ({
+  agent,
+  src: files[`../demo/${id}-${agent}.cast`]!,
+  remark: remarks[agent],
+  ...scene.recordings[agent],
+}));
+---
+
+<div class="scene" id={`panel-${id}`}>
+  <div class="script">
+    <h3>Al's lines</h3>
+    <Code code={modelLines(scene)} lang="ts" theme={codeTheme} />
+    <h3>Your lines</h3>
+    <Code code={testLines(scene)} lang="ts" theme={codeTheme} />
+    <p>{note}</p>
+  </div>
+  <agent-switch class="window">
+    <div class="bar">
+      <fieldset>
+        <legend class="hidden">Agent</legend>
+        {
+          agents.map(({ agent, name }, index) => (
+            <label>
+              <input type="radio" name={`agent-${id}`} value={agent} checked={index === 0} />
+              {name}
+            </label>
+          ))
+        }
+      </fieldset>
+      <button type="button" class="replay">Replay</button>
+    </div>
+    {
+      agents.map(({ agent, name, version, src, screen, issues, remark }) => (
+        <div class="take" data-agent={agent}>
+          <Recording src={src} screen={screen} label={`${title}, played by ${name}`} />
+          <div class="output">
+            <p class="pending">Test running…</p>
+            <div class="result">
+              <p>
+                <strong class={issues.length > 0 ? "failed" : "passed"}>
+                  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                    <path d={issues.length > 0 ? "M3.5 3.5l9 9m0-9l-9 9" : "M2.5 8.5l3.75 3.75 7.25-8.5"} />
+                  </svg>
+                  {issues.length > 0 ? "Test failed" : "Test passed"}
+                </strong>
+                <span>
+                  {name} {version.replace(/[^\d.]/g, "")}
+                </span>
+              </p>
+              {issues.length > 0 && (
+                <ul>
+                  {issues.map((issue) => (
+                    <li>
+                      <b>{issue.code}</b> {issue.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {remark && <p class="remark">{remark}</p>}
+            </div>
+          </div>
+        </div>
+      ))
+    }
+  </agent-switch>
+</div>
+
+<script>
+  const screenOf = (panel: Element) =>
+    [...panel.querySelectorAll<HTMLElement & { replay(): Promise<void> }>("terminal-recording")].find((screen) =>
+      screen.checkVisibility(),
+    );
+
+  /** Shows the recording of one agent. The choice applies to all scenes. */
+  class AgentSwitch extends HTMLElement {
+    connectedCallback() {
+      this.#show("claude");
+      this.addEventListener("change", ({ target }) => {
+        const { value } = target as HTMLInputElement;
+        for (const other of document.querySelectorAll<AgentSwitch>("agent-switch")) other.#show(value);
+        void screenOf(this)?.replay();
+      });
+      this.querySelector(".replay")!.addEventListener("click", () => void screenOf(this)?.replay());
+      this.closest(".scene")!.addEventListener("show", () => void screenOf(this)?.replay());
+      const takeOf = ({ target }: Event) => (target as HTMLElement).closest(".take")!.classList;
+      this.addEventListener("start", (event) => takeOf(event).add("running"));
+      this.addEventListener("verdict", (event) => takeOf(event).remove("running"));
+    }
+
+    #show(agent: string) {
+      for (const input of this.querySelectorAll("input")) input.checked = input.value === agent;
+      for (const take of this.querySelectorAll<HTMLElement>(".take")) take.hidden = take.dataset.agent !== agent;
+    }
+  }
+  customElements.define("agent-switch", AgentSwitch);
+</script>

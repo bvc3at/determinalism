@@ -1,0 +1,343 @@
+---
+import "../styles/fonts.css";
+import "../styles/tokens.css";
+import "../styles/landing.css";
+import { Code } from "astro:components";
+import Alan from "../components/Alan.astro";
+import Scene from "../components/Scene.astro";
+import Tabs from "../components/Tabs.astro";
+import Wordmark from "../components/Wordmark.astro";
+import scenes from "../demo/scenes.json";
+import { codeTheme as theme } from "../lib/code-theme.ts";
+import { REPOSITORY } from "../lib/docs.ts";
+import { command, hook, parser, script, versions } from "../lib/snippets.ts";
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, "");
+const page = (path: string) => `${base}/${path}`;
+const install = "npm install --save-dev determinalism";
+const title = "Determinalism: the agent is real, the model is Al";
+const description =
+  "Run the real Codex or Claude Code against a model that you script. Test a transcript parser, a hook or a wrapper without a live model, an account or tokens.";
+
+const plays = [
+  {
+    id: "pass",
+    title: "Al gets his cue",
+    scene: scenes.pass,
+    note: "Al asks for two commands, checks the result of the second one, and says his last line.",
+    remarks: { claude: "The banner says Opus. It is Al." },
+  },
+  {
+    id: "wrong",
+    title: "Al hears the wrong answer",
+    scene: scenes.wrong,
+    note: "This time Al waits for a new moon. The file says something else, so he stops talking.",
+    remarks: {
+      claude: "Claude Code has its own words for the rejected request. The test has the real reason.",
+    },
+  },
+  {
+    id: "deny",
+    title: "You say no",
+    scene: scenes.deny,
+    note: "The test answers the permission prompt with no. The agent never comes back to Al, and the lines that he could not say are missing.",
+  },
+];
+
+const jobs = [
+  {
+    id: "parser",
+    title: "Transcript parser",
+    text: "Does your parser still read the format after the last update? Al asks for two commands, the agent writes a real transcript, and you compare.",
+    link: { text: "Headless runs", path: "runs/" },
+    code: [{ code: parser, lang: "ts" }],
+  },
+  {
+    id: "hook",
+    title: "Hook",
+    text: "The real CLI decides when your hook runs and what it receives. Al only has to ask for the tool that triggers it.",
+    link: { text: "Scenarios", path: "scenarios/" },
+    code: [{ code: hook, lang: "ts" }],
+  },
+  {
+    id: "wrapper",
+    title: "Wrapper or TUI",
+    text: "Your program starts the agent, for example in tmux. Al waits next to it, and his check comes when your command ends. A shell script is enough.",
+    link: { text: "External sessions", path: "external/" },
+    code: [
+      { code: command, lang: "sh" },
+      { code: script, lang: "bash" },
+    ],
+  },
+] as const;
+---
+
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={new URL(page(""), Astro.site)} />
+    <link rel="icon" href={page("favicon.svg")} type="image/svg+xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={new URL(page(""), Astro.site)} />
+    <meta property="og:image" content={new URL(page("og.png"), Astro.site)} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script is:inline>
+      // The documentation stores the choice under the same key.
+      const stored = localStorage.getItem("starlight-theme");
+      const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.dataset.theme = stored || system;
+    </script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header>
+      <div class="wide">
+        <a class="home" href={page("")}><Wordmark /></a>
+        <nav aria-label="Main">
+          <a href={page("getting-started/")}>Docs</a>
+          <a href={REPOSITORY}>GitHub</a>
+          <button type="button" id="theme" aria-label="Switch between light and dark">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"></circle>
+              <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"></path>
+            </svg>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <div class="hero wide">
+        <div class="pitch">
+          <h1>
+            <span>The agent is real.</span>
+            <span>The model is <span class="al">Al</span>.</span>
+          </h1>
+          <p class="lede">{description}</p>
+          <div class="start">
+            <p class="install">
+              <code>{install}</code>
+              <button type="button" data-copy={install}>Copy</button>
+            </p>
+            <a class="button" href={page("getting-started/")}>Write your first test</a>
+          </div>
+        </div>
+        <section class="meet">
+          <div class="portrait"><Alan /></div>
+          <h2>Meet Al. Short for Alan.</h2>
+          <p>We put the term in Al. You can see it in his eyes.</p>
+          <p>He's been passing the Turing test ever since we started writing both sides of the conversation.</p>
+          <p class="plain">
+            A live model is slow, costs money, and says something else every time. Al says what you wrote for him.
+            The agent CLI is the one that you have installed: it runs the commands, edits the files, calls the hooks
+            and writes its history as always.
+          </p>
+        </section>
+      </div>
+
+      <section class="stage">
+        <div class="wide">
+          <h2>He sticks to the script</h2>
+          <p class="intro">You write both sides: what Al says, and what your test does. The agents in the recordings are real.</p>
+          <Tabs label="Scenes" tabs={plays.map(({ id, title }) => ({ id, title }))}>
+            {plays.map((play) => <Scene {...play} />)}
+          </Tabs>
+        </div>
+      </section>
+
+      <section class="row wide">
+        <div>
+          <h2>What he is like to work with</h2>
+        </div>
+        <dl>
+          <div>
+            <dt>He waits for his cue</dt>
+            <dd>
+              After a tool call, the next step goes only to a request with the result of that call. The call ID
+              must match, and so must the text that you expect.
+            </dd>
+          </div>
+          <div>
+            <dt>He never improvises</dt>
+            <dd>
+              A request that is not in the scenario is rejected, and the run fails with the reason. Known extras,
+              such as a title for the session, are answered and never use up a step.
+            </dd>
+          </div>
+          <div>
+            <dt>He says every line once</dt>
+            <dd>
+              If the agent asks for a step twice, the run fails, even when the final file looks right. It also fails
+              when a line was never needed.
+            </dd>
+          </div>
+          <div>
+            <dt>He keeps the paperwork</dt>
+            <dd>
+              Transcripts, the workspace, and every request to the model are <a
+                href={page("runs/#saved-files")}>saved</a
+              >, also when a check fails.
+            </dd>
+          </div>
+          <div>
+            <dt>He works for free</dt>
+            <dd>
+              No account, no tokens, no secret in CI. The agent gets a dummy key, and a model request with
+              another key fails the run.
+            </dd>
+          </div>
+          <div>
+            <dt>He does not mind the stage</dt>
+            <dd>
+              The same scenario works for a <a href={page("runs/")}>headless run</a>, in a <a
+                href={page("terminal/")}>terminal</a
+              > that your test drives, and for an agent that <a href={page("external/")}>your own program</a> starts.
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="row wide">
+        <div>
+          <h2>Three jobs for Al</h2>
+          <p>
+            The tests are from the <a href={`${REPOSITORY}/tree/main/examples`}>examples</a>, and CI runs them with
+            the real agents.
+          </p>
+        </div>
+        <Tabs label="Examples" tabs={jobs.map(({ id, title }) => ({ id, title }))}>
+          {
+            jobs.map(({ id, text, link, code }) => (
+              <div class="job" id={`panel-${id}`}>
+                <p>
+                  {text} <a href={page(link.path)}>{link.text}</a>
+                </p>
+                {code.map(({ code, lang }) => (
+                  <Code {code} {lang} {theme} />
+                ))}
+              </div>
+            ))
+          }
+        </Tabs>
+      </section>
+
+      <section class="row wide">
+        <div>
+          <h2>When to call someone else</h2>
+          <p>Al has no opinions. If you want to know how good a prompt is, you need a live model.</p>
+        </div>
+        <div class="scroll" tabindex="0" role="region" aria-label="Comparison">
+          <table>
+            <thead>
+              <tr>
+                <td></td>
+                <th scope="col">Good for</th>
+                <th scope="col">What it costs you</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="ours">
+                <th scope="row">Al and a real CLI</th>
+                <td data-label="Good for">Parsers, hooks and wrappers that depend on what the CLI really does</td>
+                <td data-label="Cost">
+                  An installed CLI, and about a second or more per run. An update of the CLI can break a test,
+                  because it can break your code too
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">A live model</th>
+                <td data-label="Good for">Prompts, and the quality of the answers</td>
+                <td data-label="Cost">Time, money, and a different answer in every run</td>
+              </tr>
+              <tr>
+                <th scope="row">Recorded transcripts</th>
+                <td data-label="Good for">Fast parser tests</td>
+                <td data-label="Cost">They get old without a sign, and they cannot test a hook</td>
+              </tr>
+              <tr>
+                <th scope="row">A fake CLI</th>
+                <td data-label="Good for">Failures that a real CLI does not produce on demand</td>
+                <td data-label="Cost">It repeats your assumptions about the real one</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="row wide">
+        <div>
+          <h2>Before you let him in</h2>
+        </div>
+        <ul class="limits">
+            <li>
+              <strong>His commands are real.</strong> Claude Code runs them with your permissions. Script only commands
+              that you would run yourself.
+            </li>
+            <li>
+              <strong>The network is not locked.</strong> External traffic is sent to a closed proxy port. A program
+              that ignores proxies can still get out. <a href={page("isolation/")}>Isolation</a>
+            </li>
+            <li>
+              <strong>One prompt, one turn.</strong> A session does not resume or continue yet.
+            </li>
+            <li>
+              <strong>Versions matter.</strong> CI runs Codex {versions.codex} and Claude Code {versions.claude}. Others may work. Windows is not supported. <a href={page("compatibility/")}>Compatibility</a>
+            </li>
+            <li>
+              <strong>It is young.</strong> The API can change before 1.0.
+            </li>
+          </ul>
+      </section>
+
+      <section class="row wide">
+        <div>
+          <h2>Give Al his first line</h2>
+        </div>
+        <div class="start">
+          <p class="install">
+              <code>{install}</code>
+              <button type="button" data-copy={install}>Copy</button>
+            </p>
+          <a class="button" href={page("getting-started/")}>Write your first test</a>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wide">
+        <p>
+          <a href={page("name/")}>Why the name?</a>
+          <a href={REPOSITORY}>GitHub</a>
+          <a href={`${REPOSITORY}/releases`}>Releases</a>
+          <a href={`${REPOSITORY}/blob/main/LICENSE`}>MIT license</a>
+        </p>
+        <p>Determinalism is an independent project. It is not affiliated with OpenAI or Anthropic.</p>
+      </div>
+    </footer>
+
+    <script>
+      document.getElementById("theme")!.addEventListener("click", () => {
+        const root = document.documentElement;
+        root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+        localStorage.setItem("starlight-theme", root.dataset.theme);
+      });
+
+      for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+        button.addEventListener("click", async () => {
+          await navigator.clipboard.writeText(button.dataset.copy!);
+          button.textContent = "Copied";
+          setTimeout(() => {
+            button.textContent = "Copy";
+          }, 2000);
+        });
+      }
+    </script>
+  </body>
+</html>

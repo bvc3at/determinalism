@@ -12,7 +12,7 @@ The commit messages since the last release decide the next version and fill the 
    GitHub release. Nothing is public yet.
 5. Find the staged package with `npm stage list determinalism`, inspect it, and publish it with
    `npm stage approve <stage-id>`. This needs two-factor authentication.
-6. Publish the draft release on GitHub.
+6. Publish the draft release on GitHub. This also publishes the [website](../site/README.md).
 
 Before 1.0, a breaking change or a new feature increments the minor version, and a fix increments the patch
 version. To see what the commits suggest, run `cog --config .config/cog.toml bump --auto --dry-run`.

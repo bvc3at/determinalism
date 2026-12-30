@@ -1,0 +1,13 @@
+---
+import source from "../../../docs/assets/determinalism-dark.svg?raw";
+
+const [letters] = /<g id="wordmark"[\s\S]*(?=<\/svg>)/.exec(source) ?? [];
+if (!letters) throw new Error("The logo has no group with the ID wordmark.");
+const paths = letters
+  .replace(/fill="#[^"]*"/, 'fill="currentColor"')
+  .replace(/<g id="term" fill="[^"]*"/, '<g class="term"')
+  .replace(/<g id="Al" fill="[^"]*"/, '<g class="al"')
+  .replace(/ id="[^"]*"/g, "");
+---
+
+<svg viewBox="128 424 1764 199" role="img" aria-label="Determinalism" set:html={paths} />

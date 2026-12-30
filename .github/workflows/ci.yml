@@ -107,11 +107,32 @@ jobs:
           echo "$PWD/dev/agents/node_modules/.bin" >> "$GITHUB_PATH"
       - run: npm test
 
+  site:
+    name: Site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        with:
+          tool: just@1.56.0
+      - run: npm ci --prefix site
+      - run: just test-site
+
   # The only check that the branch rules need, so a change of the matrix does not break them.
   required:
     name: Required checks
     if: always()
-    needs: [lint, test, agents]
+    needs: [lint, test, agents, site]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
