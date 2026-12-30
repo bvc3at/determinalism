@@ -107,8 +107,9 @@ tools can match only a background rule and never a scenario step.
 
 ### Failures and artifacts
 
-`run()` throws a `SetupError` when the agent could not be started. It throws a `RunError` when a check
-failed. The message lists every issue, and `error.result` holds the same data as a successful run:
+`run()` throws a `SetupError` when the agent could not be started. The agent did not run, so there is no
+result and there are no saved files. It throws a `RunError` when a check failed. The message lists every
+issue, and only this error has an `error.result`, with the same data as a successful run:
 
 ```text
 codex run failed (codex-cli 0.180.0):
@@ -117,7 +118,7 @@ codex run failed (codex-cli 0.180.0):
   - [missing-step] Step 2 (reply) was never served.
 ```
 
-Both outcomes save the same files in `result.artifacts.dir`:
+Successful runs and runs that fail with a `RunError` save the same files in `result.artifacts.dir`:
 
 | File | Content |
 | --- | --- |
@@ -126,6 +127,8 @@ Both outcomes save the same files in `result.artifacts.dir`:
 | `transcripts/` | The transcripts that the agent wrote |
 | `workspace/` | The workspace as the agent left it |
 | `stdout.log`, `stderr.log` | Output of the agent |
+
+A file that cannot be saved is reported as an `artifacts` issue, and the others are still saved.
 
 These files stay after the run, and you decide when to delete them. They contain prompts and absolute
 paths, so review them before you share them.
