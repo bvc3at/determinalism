@@ -44,7 +44,7 @@ searches earlier messages.
 | `exit` | The agent exited with an error or was stopped by a signal | `stderr.log` |
 | `final-message` | The agent reported another text than the last `reply` | Hooks or `args` that change the output |
 | `artifacts` | A file could not be saved | Free disk space and permissions of the artifact directory |
-| `cleanup` | A process or the sandbox could not be removed, or not checked | The process IDs in the message |
+| `cleanup` | A process or the sandbox could not be removed, or not checked | The process IDs in the message. In an [external session](external.md#who-checks-and-stops-what), whether your program waits for the agent to exit |
 
 ## Codex on Linux
 
