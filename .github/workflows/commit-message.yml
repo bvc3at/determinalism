@@ -1,0 +1,39 @@
+name: Commit message
+
+# A pull request is squashed, and its title becomes the subject of the commit on main. An edited title is
+# checked again without a new run of the other checks.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: commit-message-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  commit-message:
+    name: Commit message
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.1.0
+        with:
+          install-only: true
+      - name: Check the title of the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: cog --config .config/cog.toml verify -- "$TITLE"
+      - name: Check all commits
+        if: github.event_name == 'push'
+        run: cog --config .config/cog.toml check

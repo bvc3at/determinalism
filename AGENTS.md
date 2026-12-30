@@ -59,11 +59,17 @@ Run one test file with `npm run build && node --test test/run.test.ts`. Tests im
 - Record a choice that is expensive to change in `docs/decisions/`.
 - `docs/CHANGELOG.md` is generated. Do not edit it.
 
-## Commits
+## Commits and pull requests
 
-- [Conventional Commits](https://www.conventionalcommits.org): `feat`, `fix`, `docs`, `test`, `refactor`,
-  `build`, `ci`, `style`, `chore`. A `!` after the type marks a breaking change of the public API.
-- `feat` and `fix` appear in the changelog. Write their subject for users of the package: what changes for
-  them, in lower case, without a period.
-- One change per commit. The body explains why, when the subject does not.
+A pull request becomes one commit on `main`, so its title counts and the commits of its branch do not. By
+default, the title and the description of the pull request become the commit message.
+
+- Titles follow [Conventional Commits](https://www.conventionalcommits.org): `feat`, `fix`, `docs`, `test`,
+  `refactor`, `build`, `ci`, `style`, `chore`. A `!` after the type marks a breaking change of the public API.
+- Each `feat` and `fix` on `main` is one line in the changelog. Write the title for users of the package: what
+  changes for them, in lower case, without a period. Put independent features in separate pull requests.
+- The description explains why, when the title does not. Keep it short, and leave out test results and the
+  history of the branch.
+- If you write another message for the merge, check it first with
+  `cog --config .config/cog.toml verify --file <file>`. CI checks only the title of the pull request.
 - Commits, issues, and artifacts are public. They must not contain secrets, personal paths, or host names.

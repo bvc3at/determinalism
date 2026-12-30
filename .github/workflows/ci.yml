@@ -37,30 +37,6 @@ jobs:
         with:
           args: --config .config/lychee.toml --offline README.md AGENTS.md docs .github
 
-  commits:
-    name: Commit messages
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.1.0
-        with:
-          install-only: true
-      - name: Check the commits of the pull request
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: cog --config .config/cog.toml check "$BASE..$HEAD"
-      - name: Check all commits
-        if: github.event_name != 'pull_request'
-        run: cog --config .config/cog.toml check
-
   test:
     name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
@@ -126,7 +102,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [lint, commits, test, agents]
+    needs: [lint, test, agents]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
