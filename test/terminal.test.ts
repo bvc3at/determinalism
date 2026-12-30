@@ -239,17 +239,52 @@ describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
     const terminal = await open(t, "never-reads");
     await terminal.ready();
     const start = performance.now();
-    const error = await screenError(terminal.send(unread, { timeoutMs: 1_000 }));
-    assert.match(error.message, /^The agent did not read its input within 1000 ms\./);
-    assert.ok(performance.now() - start < 5_000);
+    const error = await screenError(terminal.send(unread, { timeoutMs: 500 }));
+    const duration = performance.now() - start;
+    assert.match(error.message, /^The agent did not read its input within 500 ms\./);
+    assert.match(error.screen, /› Ask anything/);
+    // The cleanup gives the driver 2 seconds. That time must not extend a wait.
+    assert.ok(duration < 1_800, `The wait took ${duration} ms.`);
     const { issues } = await terminal.close();
     assert.deepEqual(codes(issues), ["missing-step", "missing-step"]);
   });
 
+  test("a screen that arrives after the limit leads to no success and no key", async (t) => {
+    const terminal = await open(t, "correct", { permissions: "ask" });
+    await terminal.send("Go");
+    await terminal.expect("1. Yes, proceed");
+    const { tui } = terminal;
+    const read = tui.state.bind(tui);
+    const state = t.mock.method(tui, "state", async () => {
+      const screen = await read();
+      // Blocks the event loop, so that the screen is there before a timer can end the wait.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      return screen;
+    });
+    const press = t.mock.method(tui, "press");
+    const shown = await screenError(terminal.expect("1. Yes, proceed", { timeoutMs: 100 }));
+    assert.match(shown.message, /^The agent did not show "1\. Yes, proceed" within 100 ms\./);
+    const asked = await screenError(terminal.approve({ timeoutMs: 100 }));
+    assert.match(asked.message, /^The agent did not ask for a permission within 100 ms\./);
+    assert.equal(press.mock.callCount(), 0);
+    state.mock.restore();
+    await terminal.approve();
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+  });
+
   test("the limit of a wait includes the time until the agent is ready", async (t) => {
-    // The agent needs about 1200 ms to be ready, and never shows the submitted prompt.
-    const terminal = await open(t, "ignores-enter", {
-      env: { SCRIPTED_TUI: "ignores-enter", READY_MS: "1200" },
+    // This agent never shows the submitted prompt.
+    const terminal = await open(t, "ignores-enter");
+    await terminal.ready();
+    const { tui } = terminal;
+    const read = tui.state.bind(tui);
+    // send() reads the screen first to see whether the agent is ready. The start of the agent is not part
+    // of the measured time, because it takes longer on a busy machine.
+    const state = t.mock.method(tui, "state");
+    state.mock.mockImplementationOnce(async () => {
+      await delay(1_200);
+      return read();
     });
     const start = performance.now();
     const error = await screenError(terminal.send("Go", { timeoutMs: 2_000 }));

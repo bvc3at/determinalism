@@ -32,8 +32,8 @@ const KEY_MS = 150;
 const GONE_MS = 150;
 /** Time for the agent to exit after one of its quit keys. */
 const QUIT_MS = 700;
-/** Least time for an answer of the driver. It does not answer while the agent leaves its input unread. */
-const DRIVER_MS = 2_000;
+/** Time to read the last screen. The driver does not answer while the agent leaves its input unread. */
+const LAST_READ_MS = 2_000;
 const LAUNCHER = fileURLToPath(new URL("./launcher.js", import.meta.url));
 
 export type { Permissions } from "./agents/profile.ts";
@@ -393,7 +393,7 @@ class AgentTerminal implements Terminal {
       () => true,
       () => true,
     );
-    return Promise.race([read, delay(DRIVER_MS, false, { ref: false })]);
+    return Promise.race([read, delay(LAST_READ_MS, false, { ref: false })]);
   }
 
   #checkFirstPrompt(): void {
@@ -479,23 +479,19 @@ class AgentTerminal implements Terminal {
       const screen = await this.#inTime(this.#read(), what, limit);
       if (this.#timedOut) throw this.#tooLate(what);
       const found = await check(screen);
+      this.#checkTime(what, limit);
       if (found !== undefined && found !== false) return found;
-      if (screen.exit) {
-        throw this.#failure(
-          `The agent ended with ${describeExit(screen.exit)} before it could ${what}.`,
-        );
-      }
-      if (performance.now() > limit.end) throw this.#late(what, limit);
+      if (screen.exit) throw this.#ending(what, screen.exit);
       await delay(POLL_MS);
     }
   }
 
-  /** Stops waiting for a driver that does not answer. */
+  /** Stops waiting for a driver that does not answer, and does not accept an answer after the limit. */
   async #inTime<T>(answer: Promise<T>, what: string, limit: Limit): Promise<T> {
     const { signal } = this.#stopped;
     let release = () => {};
     const failed = new Promise<never>((_, reject) => {
-      const time = Math.max(limit.end - performance.now(), DRIVER_MS);
+      const time = Math.max(limit.end - performance.now(), 0);
       const timer = setTimeout(() => reject(this.#late(what, limit)), time);
       const stop = () => reject(this.#tooLate(what));
       signal.addEventListener("abort", stop);
@@ -504,7 +500,14 @@ class AgentTerminal implements Terminal {
         signal.removeEventListener("abort", stop);
       };
     });
-    return Promise.race([answer, failed]).finally(release);
+    const result = await Promise.race([answer, failed]).finally(release);
+    this.#checkTime(what, limit);
+    return result;
+  }
+
+  #checkTime(what: string, limit: Limit): void {
+    if (performance.now() < limit.end) return;
+    throw this.#timedOut ? this.#tooLate(what) : this.#late(what, limit);
   }
 
   #checkOpen(): void {
@@ -512,7 +515,13 @@ class AgentTerminal implements Terminal {
   }
 
   #late(what: string, { timeoutMs }: Limit): ScreenError {
+    const { exit } = this.#last;
+    if (exit) return this.#ending(what, exit);
     return this.#failure(`The agent did not ${what} within ${timeoutMs} ms.`);
+  }
+
+  #ending(what: string, exit: NonNullable<Screen["exit"]>): ScreenError {
+    return this.#failure(`The agent ended with ${describeExit(exit)} before it could ${what}.`);
   }
 
   #tooLate(what: string): ScreenError {
@@ -548,6 +557,8 @@ class AgentTerminal implements Terminal {
   async #input(action: () => Promise<void>, limit: Limit): Promise<void> {
     const what = "read its input";
     if (this.#timedOut) throw this.#tooLate(what);
+    // The last wait can have used up the time. No key may follow.
+    this.#checkTime(what, limit);
     try {
       await this.#inTime(action(), what, limit);
     } catch (error) {
