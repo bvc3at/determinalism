@@ -136,8 +136,9 @@ describe("headless runs", { concurrency: 4 }, () => {
   // Without its own limit, a broken timeout would block the whole suite.
   test("a hanging agent is stopped together with its detached command", { timeout: 30_000 }, async (t) => {
     const started = performance.now();
-    const error = await runFailing(t, "hang", { timeoutMs: 1_000 });
-    assert.ok(performance.now() - started < 15_000);
+    // Long enough for the agent to start and to ignore SIGTERM, also on a busy machine.
+    const error = await runFailing(t, "hang", { timeoutMs: 5_000 });
+    assert.ok(performance.now() - started < 20_000);
     assert.deepEqual(codes(error), ["timeout", "missing-step", "missing-step"]);
     assert.equal(error.result.timedOut, true);
     assert.equal(error.result.signal, "SIGKILL");
