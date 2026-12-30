@@ -1,0 +1,88 @@
+// Behavior that both real CLIs must share.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import { describe, test, type TestContext } from "node:test";
+import { claude, codex, reply, RunError, scenario, shell, type RunResult } from "determinalism";
+
+const agents = { codex, claude };
+
+function cleanUp(t: TestContext, result: RunResult): RunResult {
+  t.after(() => rm(result.artifacts.dir, { recursive: true, force: true }));
+  return result;
+}
+
+async function failure(t: TestContext, run: Promise<RunResult>): Promise<RunError> {
+  const error = await run.then(
+    () => assert.fail("The run must fail."),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof RunError, String(error));
+  cleanUp(t, error.result);
+  return error;
+}
+
+describe("real agents", { concurrency: 2 }, () => {
+  test("one scenario drives parallel runs of both agents without shared state", async (t) => {
+    const model = scenario([
+      shell("cat input.txt | tee output.txt", { expect: "PROOF-" }),
+      reply("DONE"),
+    ]);
+    const runs = [codex, claude, codex, claude].map((agent, index) =>
+      agent.run({ model, prompt: `Run ${index}`, files: { "input.txt": `PROOF-${index}` } }),
+    );
+    const results = (await Promise.all(runs)).map((result) => cleanUp(t, result));
+
+    assert.equal(new Set(results.map(({ sandboxRoot }) => sandboxRoot)).size, runs.length);
+    results.forEach(({ artifacts, journal }, index) => {
+      assert.equal(journal.length, 2);
+      assert.ok(journal[1]?.toolResults[0]?.output.includes(`PROOF-${index}`));
+      assert.equal(readFileSync(join(artifacts.workspace, "output.txt"), "utf8"), `PROOF-${index}`);
+      assert.equal(artifacts.transcripts.length, 1);
+      const transcript = readFileSync(artifacts.transcripts[0]!, "utf8");
+      const seen = runs.map((_, other) => other).filter((other) => transcript.includes(`PROOF-${other}`));
+      assert.deepEqual(seen, [index]);
+    });
+  });
+
+  for (const [name, agent] of Object.entries(agents)) {
+    test(`${name} gets no reply after an unexpected result`, async (t) => {
+      const model = scenario([shell("printf ACTUAL", { expect: "EXPECTED" }), reply("DONE")]);
+      const { result } = await failure(t, agent.run({ model, prompt: "Go" }));
+      assert.deepEqual(
+        result.issues.map(({ code }) => code),
+        ["unexpected-result", "exit", "missing-step"],
+      );
+      assert.match(result.issues[0]!.message, /ACTUAL/);
+      assert.doesNotMatch(readFileSync(result.artifacts.transcripts[0]!, "utf8"), /"DONE"/);
+    });
+
+    test(`${name} reports a failed command as an error`, async (t) => {
+      const model = scenario([
+        shell("printf BROKEN; exit 7", { expect: "BROKEN", expectError: true }),
+        reply("DONE"),
+      ]);
+      const { journal } = cleanUp(t, await agent.run({ model, prompt: "Go" }));
+      assert.equal(journal[1]?.toolResults[0]?.isError, true);
+    });
+
+    test(`${name} is stopped on timeout together with its command`, async (t) => {
+      // An unusual duration identifies the command in the process list.
+      const duration = `${60_000 + process.pid}.${name === "codex" ? 1 : 2}`;
+      const model = scenario([shell(`sleep ${duration}`), reply("DONE")]);
+      const run = agent.run({ model, prompt: "Go", timeoutMs: 4_000 });
+      const { result } = await failure(t, run);
+      assert.deepEqual(
+        result.issues.map(({ code }) => code),
+        ["timeout", "missing-step"],
+      );
+      assert.deepEqual(result.journal.map(({ outcome }) => outcome.kind), ["step"]);
+      const processes = execFileSync("ps", ["-axo", "command="], { encoding: "utf8" });
+      assert.ok(!processes.includes(`sleep ${duration}`));
+      assert.equal(existsSync(result.sandboxRoot), false);
+      assert.equal(result.artifacts.transcripts.length, 1);
+    });
+  }
+});
