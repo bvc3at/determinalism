@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { test } from "node:test";
-import { codex, reply, RunError, scenario, shell, tool } from "determinalism";
+import { codex, RunError, reply, scenario, shell, tool } from "determinalism";
 
 const PROOF = "FRIRING-CODEX-PROOF";
 

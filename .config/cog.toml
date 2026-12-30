@@ -1,0 +1,24 @@
+# Conventional Commits, versions and the changelog. https://docs.cocogitto.io
+tag_prefix = "v"
+branch_whitelist = ["main"]
+ignore_merge_commits = true
+
+# `cog bump` commits the files that these commands change.
+pre_bump_hooks = ["npm version {{version}} --no-git-tag-version --allow-same-version --ignore-scripts"]
+
+[changelog]
+path = "docs/CHANGELOG.md"
+template = "remote"
+remote = "github.com"
+owner = "bvc3at"
+repository = "determinalism"
+
+# The changelog is for users of the package, so it leaves out internal changes.
+[commit_types]
+build = { changelog_title = "Build", omit_from_changelog = true }
+chore = { changelog_title = "Chores", omit_from_changelog = true }
+ci = { changelog_title = "CI", omit_from_changelog = true }
+docs = { changelog_title = "Documentation", omit_from_changelog = true }
+refactor = { changelog_title = "Refactoring", omit_from_changelog = true }
+style = { changelog_title = "Style", omit_from_changelog = true }
+test = { changelog_title = "Tests", omit_from_changelog = true }

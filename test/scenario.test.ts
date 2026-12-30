@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { reply, scenario, SetupError, shell, tool, write, type Step } from "determinalism";
+import { reply, SetupError, type Step, scenario, shell, tool, write } from "determinalism";
 
 test("a scenario is an immutable copy that survives JSON", () => {
   const input = { nested: { value: 1 } };

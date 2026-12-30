@@ -3,6 +3,26 @@
   "version": "0.1.0",
   "private": true,
   "description": "Run real coding-agent CLIs against a scripted local model and verify what they did.",
+  "keywords": [
+    "testing",
+    "determinism",
+    "deterministic",
+    "coding-agent",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "mock-llm",
+    "llm-testing",
+    "cli"
+  ],
+  "homepage": "https://github.com/bvc3at/determinalism#readme",
+  "bugs": "https://github.com/bvc3at/determinalism/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bvc3at/determinalism.git"
+  },
+  "license": "MIT",
+  "author": "bvc3at",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -23,16 +43,22 @@
   "scripts": {
     "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && tsc -p tsconfig.build.json",
-    "prepack": "npm run build",
+    "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && npm run typecheck && node --test --test-force-exit \"test/**/*.test.ts\"",
-    "test:offline": "npm run build && npm run typecheck && node --test --test-force-exit \"test/*.test.ts\""
+    "lint": "biome check && knip",
+    "fmt": "biome check --write",
+    "test": "npm run build && npm run typecheck && node --test --test-force-exit \"test/**/*.test.ts\" \"examples/*.test.ts\"",
+    "test:offline": "npm run build && npm run typecheck && node --test --test-force-exit \"test/*.test.ts\"",
+    "test:package": "node dev/scripts/test-package.ts"
   },
   "dependencies": {
     "@copilotkit/aimock": "1.62.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@types/node": "^26.6.12",
+    "knip": "6.59.0",
+    "publint": "0.3.25",
     "typescript": "^7.1.2"
   }
 }

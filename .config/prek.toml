@@ -1,0 +1,49 @@
+# Fast checks, before a commit and in CI. Run them all with `just lint`.
+#:schema https://www.schemastore.org/prek.json
+default_install_hook_types = ["pre-commit", "commit-msg"]
+
+[[repos]]
+repo = "builtin"
+hooks = [
+  { id = "check-added-large-files" },
+  { id = "check-case-conflict" },
+  { id = "check-executables-have-shebangs" },
+  { id = "check-merge-conflict" },
+  { id = "check-toml" },
+  { id = "check-yaml" },
+  { id = "detect-private-key" },
+  { id = "end-of-file-fixer", exclude = "^docs/CHANGELOG\\.md$" },
+  { id = "trailing-whitespace", exclude = "^docs/CHANGELOG\\.md$" },
+]
+
+[[repos]]
+repo = "https://github.com/crate-ci/typos"
+rev = "v1.53.0"
+hooks = [{ id = "typos", args = ["--config", ".config/typos.toml", "--force-exclude"] }]
+
+[[repos]]
+repo = "https://github.com/rhysd/actionlint"
+rev = "v1.7.12"
+hooks = [{ id = "actionlint" }]
+
+[[repos]]
+repo = "https://github.com/zizmorcore/zizmor-pre-commit"
+rev = "v1.34.0"
+hooks = [{ id = "zizmor" }]
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "biome"
+name = "biome"
+language = "system"
+entry = "npx --no-install biome check --write --no-errors-on-unmatched --files-ignore-unknown=true"
+types_or = ["ts", "javascript", "json"]
+
+[[repos.hooks]]
+id = "conventional-commit"
+name = "conventional commit"
+language = "system"
+entry = "cog --config .config/cog.toml verify --file"
+stages = ["commit-msg"]

@@ -1,0 +1,53 @@
+# Isolation and security
+
+By default, Determinalism configures the agent to use a local model and temporary settings. You can
+run a test without signing in. The agent and its tools still run on your machine.
+
+**Scripted commands are real.** Codex runs them in its own `workspace-write` sandbox. Claude Code runs
+them with your permissions, so script only commands that you would run yourself.
+
+## What a run gets
+
+Each run gets a new home directory, XDG directories, workspace and model server on `127.0.0.1`. After
+the run, the library tries to stop leftover processes and delete the sandbox. See [Known limits](#known-limits).
+
+## Environment
+
+The agent sees `PATH` and an otherwise fixed environment with a dummy key. It sees no other variable of
+the calling process.
+
+`env` adds variables and can replace `PATH`, `SHELL`, `LANG`, `TZ` and `NO_COLOR`. An entry that replaces
+any other default, such as `HOME`, a proxy, or the model address, throws a `SetupError`. This is not
+complete protection. `args`, and variables that the run does not set itself, can still redirect an agent,
+so pass only what you need and not your whole `process.env`.
+
+## Network
+
+The proxy variables of the agent point to a closed port, so a client that respects them cannot reach
+another host. The operating system does not enforce this, so a client that ignores the variables can
+still reach the network.
+
+## Credentials
+
+The agent gets a dummy key. When a request reaches the local server with an `x-api-key` or
+`Authorization` header, the server compares the credential with that key. A different value fails
+the run with a `credentials` issue. The issue omits the value and the journal omits request headers.
+This check covers only requests that reach the local server.
+
+## Data
+
+- The library itself sends nothing to other hosts and has no telemetry.
+- The model server listens only on `127.0.0.1`. With the default profile, the agent sends the prompt
+  there. Custom arguments, extra environment variables or machine-wide settings can redirect traffic.
+- The library writes to the sandbox and to the artifact directory. The sandbox is deleted after the run,
+  and the artifacts stay until you delete them.
+- Artifacts contain prompts, tool results, and absolute paths. Review them before you share them, for
+  example as files of a public CI job.
+
+## Known limits
+
+- Machine-wide agent settings that an administrator installed still apply.
+- A process that leaves its session, its parent, and the sandbox directory is not found by the cleanup.
+- If a signal kills the calling process, the agent is not stopped and the sandbox stays on disk.
+
+To report a vulnerability, see the [security policy](../.github/SECURITY.md).

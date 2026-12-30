@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { LLMock, type Fixture, type FixtureResponse, type JournalEntry } from "@copilotkit/aimock";
+import { type Fixture, type FixtureResponse, type JournalEntry, LLMock } from "@copilotkit/aimock";
 import type { AgentProfile, BackgroundRule, NativeCall } from "./agents/profile.ts";
 import { SetupError } from "./errors.ts";
 import type { Scenario, Step, ToolStep } from "./scenario.ts";
@@ -219,7 +219,7 @@ function planSteps(scenario: Scenario, profile: AgentProfile, workspace: string)
     if (!call) {
       throw new SetupError(
         `${label}: ${profile.name} has no native tool for "${step.type}". ` +
-          'Use shell(), or call a native tool with tool(name, input).',
+          "Use shell(), or call a native tool with tool(name, input).",
       );
     }
     const callId = step.id ?? `${profile.callIdPrefix}${index + 1}`;
@@ -328,17 +328,19 @@ function toRecords(
   outcomes: ReadonlyMap<Fixture, Outcome>,
   profile: AgentProfile,
 ): JournalRecord[] {
-  const records = entries.map((entry): JournalRecord => ({
-    method: entry.method,
-    path: entry.path,
-    status: entry.response.status,
-    // AIMock answers malformed bodies itself, without a fixture.
-    outcome: (entry.response.fixture && outcomes.get(entry.response.fixture)) ?? {
-      kind: "rejected",
-    },
-    toolResults: profile.parseRequest(entry.requestBody)?.toolResults ?? [],
-    body: entry.requestBody,
-  }));
+  const records = entries.map(
+    (entry): JournalRecord => ({
+      method: entry.method,
+      path: entry.path,
+      status: entry.response.status,
+      // AIMock answers malformed bodies itself, without a fixture.
+      outcome: (entry.response.fixture && outcomes.get(entry.response.fixture)) ?? {
+        kind: "rejected",
+      },
+      toolResults: profile.parseRequest(entry.requestBody)?.toolResults ?? [],
+      body: entry.requestBody,
+    }),
+  );
   // From the last to the first, so an insertion does not shift the positions still to come.
   for (const { before, record } of strays.toReversed()) records.splice(before, 0, record);
   return records;

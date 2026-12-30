@@ -1,0 +1,59 @@
+# Compatibility
+
+## Tested versions
+
+| | Tested in CI | Also run by hand |
+| --- | --- | --- |
+| Codex | the version in [`dev/agents/package.json`](../dev/agents/package.json) | |
+| Claude Code | the version in [`dev/agents/package.json`](../dev/agents/package.json) | |
+| Node.js | 22.18 and 26, and 24 with the real agents | |
+| macOS | 15, arm64 | 26, x86_64 |
+| Linux | Ubuntu 24.04, x86_64 | Debian 12 in a container, x86_64 |
+
+Other versions may work. If an update changes the requests or tool results so they no longer match the
+scenario, the run fails with an [issue](troubleshooting.md). A change to a transcript format or hook
+event can leave the model exchange unchanged. [Test those effects](runs.md#what-your-test-checks)
+against each agent version you support.
+
+Windows is not supported.
+
+## Limits of a run
+
+- One prompt and one turn per run. There is no resume, terminal UI, or attachment to an agent that
+  another program started.
+- The new user message must contain the original prompt. A slash command can fail if the agent
+  replaces the prompt with its expansion.
+
+### Codex
+
+- On Linux, Codex runs every command in a sandbox that needs unprivileged user namespaces. Ubuntu 24.04 and
+  Docker restrict them by default. See [Codex on Linux](troubleshooting.md#codex-on-linux).
+- A `shell` step must finish within 30 seconds, the longest that Codex waits for a command. A command that
+  is still running fails the run, also when `tool()` started it.
+- `tool()` cannot call tools inside a namespace, such as `spawn_agent`, or custom tools with free-form
+  input.
+- `read` and `write` steps are not available, because Codex has no such tools.
+
+### Background requests
+
+Neither tested CLI sends background requests in headless mode. The rules for title requests are tested
+with synthetic requests only.
+
+[Isolation and security](isolation.md#known-limits) lists the limits of the isolation.
+
+## Versions of this package
+
+The package follows [Semantic Versioning](https://semver.org). Before 1.0, a minor version can contain
+breaking changes, and the [release notes](https://github.com/bvc3at/determinalism/releases) name them.
+
+The public contract is:
+
+- everything that `import "determinalism"` exports, with its types,
+- the issue codes,
+- the names of the saved files, and the fields `ok` and `issues` of `report.json`.
+
+The text of messages, the content of `journal.json` beyond its [documented meaning](runs.md#saved-files),
+and all other files of the package can change in every version.
+
+A new agent version can need a new version of this package. Support for older agent versions can end in a
+minor version.

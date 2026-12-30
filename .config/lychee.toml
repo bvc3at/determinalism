@@ -1,0 +1,11 @@
+# https://lychee.cli.rs/guides/config/
+include_fragments = "anchor-only"
+max_retries = 3
+# GitHub answers 429 when a run checks many of its pages.
+accept = ["200..=299", "429"]
+exclude = [
+  # npm refuses requests that do not come from a browser.
+  "^https://www\\.npmjs\\.com/",
+  # These pages need a login.
+  "^https://github\\.com/bvc3at/determinalism/(issues/new|security/advisories/new)",
+]

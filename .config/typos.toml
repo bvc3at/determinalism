@@ -1,0 +1,7 @@
+# https://github.com/crate-ci/typos/blob/master/docs/reference.md
+[files]
+extend-exclude = ["package-lock.json", "docs/CHANGELOG.md"]
+
+[default.extend-words]
+# The project name is a pun on "determinism".
+determinalism = "determinalism"

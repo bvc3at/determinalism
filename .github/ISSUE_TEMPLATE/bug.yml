@@ -1,0 +1,53 @@
+name: Bug report
+description: A run fails, passes when it should not, or leaves something behind
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The troubleshooting guide explains
+        [every issue code](https://github.com/bvc3at/determinalism/blob/main/docs/troubleshooting.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Scenario and run options
+      description: The smallest scenario that shows the problem.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error message or report.json
+      description: >-
+        The complete message of the RunError or SetupError. It contains prompts and absolute paths, so
+        remove everything private first. The same applies to journal.json and the transcripts.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version of determinalism
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent and its version
+      description: Output of `codex --version` or `claude --version`.
+      placeholder: codex-cli 0.180.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system, architecture, and Node.js version
+      placeholder: macOS 26.5 arm64, Node.js 24.24.0
+    validations:
+      required: true

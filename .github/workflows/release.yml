@@ -1,0 +1,87 @@
+name: Release
+
+# Prepares a release from a version tag. Nothing is public until a maintainer approves the staged npm
+# package and publishes the draft release. See docs/releasing.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  package:
+    name: Package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # No cache, so another workflow cannot influence the published files.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: cocogitto/cocogitto-action@52d0023b4396897f1815648e553db2ab8d782f3a # v4.1.0
+        with:
+          install-only: true
+      - name: Compare the tag with package.json
+        run: test "$GITHUB_REF_NAME" = "v$(npm pkg get version | tr -d '"')"
+      - run: npm ci
+      - run: npm run test:offline
+      - run: npm run test:package
+      - name: Pack the package and its release notes
+        run: |
+          mkdir release
+          npm pack --pack-destination release
+          cog --config .config/cog.toml changelog --at "$GITHUB_REF_NAME" > release/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+
+  npm:
+    name: Stage on npm
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      # Trusted publishing. There is no npm token.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      # The first version is published by hand, and a failed run can be repeated.
+      - name: Stage the package, unless this version is already public
+        run: |
+          if npm view "determinalism@${GITHUB_REF_NAME#v}" version; then exit 0; fi
+          npm stage publish ./determinalism-*.tgz
+
+  github:
+    name: Draft the GitHub release
+    needs: npm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" ./determinalism-*.tgz
+          --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md

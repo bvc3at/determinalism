@@ -1,6 +1,6 @@
 // Drives the model server with synthetic requests, so every protocol violation is reproducible.
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { claudeProfile } from "../src/agents/claude.ts";
 import { codexProfile } from "../src/agents/codex.ts";
 import type { AgentProfile, BackgroundRule } from "../src/agents/profile.ts";
@@ -8,13 +8,13 @@ import { startModel } from "../src/model.ts";
 import {
   read,
   reply,
+  type Scenario,
   scenario,
   shell,
-  tool,
-  write,
-  type Scenario,
   type ToolExpectation,
   type ToolStep,
+  tool,
+  write,
 } from "../src/scenario.ts";
 
 const API_KEY = "dummy";
@@ -37,11 +37,7 @@ async function start(
     background,
   });
   t.after(() => server.stop());
-  const send = async (
-    body: unknown,
-    path = profile.endpoint,
-    headers: Record<string, string> = {},
-  ) => {
+  const send = async (body: unknown, path = profile.endpoint, headers: Record<string, string> = {}) => {
     const response = await fetch(server.url + path, {
       method: "POST",
       headers: {
@@ -249,7 +245,12 @@ for (const [name, items, code] of wrongResults) {
 const RUNNING = "Process running with session ID 7\nOutput:\nOK";
 const unfinished: [string, string, RegExp, (options: ToolExpectation) => ToolStep][] = [
   ["a running shell() command", RUNNING, /is still running/, (options) => shell("printf OK", options)],
-  ["a running tool() command", RUNNING, /is still running/, (options) => tool("exec_command", {}, options)],
+  [
+    "a running tool() command",
+    RUNNING,
+    /is still running/,
+    (options) => tool("exec_command", {}, options),
+  ],
   ["a refused shell() command", "OK", /has no exit status/, (options) => shell("printf OK", options)],
 ];
 for (const [name, text, message, step] of unfinished) {
@@ -310,7 +311,10 @@ test("a request to an unknown path is reported", async (t) => {
   // AIMock answers this path but does not journal it.
   assert.equal((await fetch(`${model.url}/v1/models`)).status, 404);
   const { issues, journal } = model.verify();
-  assert.deepEqual(issues.map(({ code, request }) => [code, request]), [["unexpected-request", 2]]);
+  assert.deepEqual(
+    issues.map(({ code, request }) => [code, request]),
+    [["unexpected-request", 2]],
+  );
   assert.equal(journal[1]?.path, "/v1/models");
 });
 
@@ -328,10 +332,13 @@ test("the journal keeps the order of requests to unknown and known paths", async
       ["/v1/responses", 200, "step"],
     ],
   );
-  assert.deepEqual(issues.map(({ code, request }) => [code, request]), [
-    ["unexpected-request", 1],
-    ["unexpected-request", 2],
-  ]);
+  assert.deepEqual(
+    issues.map(({ code, request }) => [code, request]),
+    [
+      ["unexpected-request", 1],
+      ["unexpected-request", 2],
+    ],
+  );
 });
 
 const foreignCredentials: [AgentProfile, unknown, Record<string, string>][] = [

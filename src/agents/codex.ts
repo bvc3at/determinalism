@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseResponsesRequest, type ModelRequest } from "../wire.ts";
+import { type ModelRequest, parseResponsesRequest } from "../wire.ts";
 import type { AgentProfile } from "./profile.ts";
 
 const API_KEY_VARIABLE = "DETERMINALISM_API_KEY";

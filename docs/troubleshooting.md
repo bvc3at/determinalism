@@ -1,0 +1,72 @@
+# Troubleshooting
+
+## Find the cause
+
+1. Read the first issue in the error message. Later issues are often consequences of it. For example, a
+   rejected request makes the agent exit with an error, and then the remaining steps are missing.
+2. Open the artifact directory. The last line of the message names it.
+3. Compare `journal.json` with the scenario. It has every request, its `outcome`, and the tool results.
+4. Read `stderr.log` for errors of the agent itself.
+
+To keep the files of a test in a known place, set `artifactsDir` to a new directory.
+
+## Setup errors
+
+A `SetupError` means the main run did not start. The CLI may have run with `--version`.
+
+| Message | Cause |
+| --- | --- |
+| `Cannot find the executable` | The agent is not installed, or it is not on the `PATH` of this process. Install it, or pass its path in `binary` |
+| `"… --version" failed` | The executable exists but does not work. Run the same command in a terminal |
+| `has no native tool for` | The agent has no such tool. Codex supports `shell` and `tool` steps. See [Steps](scenarios.md#steps) |
+| `"env" cannot replace` | The variable isolates the run. See [Environment](isolation.md#environment) |
+| `The artifact directory … is not empty` | Every run needs its own directory |
+
+## Issue codes
+
+For an unexpected request, start with its number in the error message. Find that entry in
+`journal.json` and check its path and any messages or tool results. If the agent was doing something
+optional, such as generating a title, choose a [background rule](scenarios.md#background-requests)
+that matches a distinctive instruction. A broad rule can hide an unrelated request because it also
+searches earlier messages.
+
+| Code | Meaning | What to check |
+| --- | --- | --- |
+| `unexpected-request` | A request does not belong to the scenario | The reason in the message and the matching journal entry |
+| `duplicate-step` | The agent repeated a request that was already answered | Retries of the agent, for example after a lost connection |
+| `missing-result` | The request has no result for the current call | Whether the agent refused the call |
+| `wrong-call-id` | The result belongs to another call | Hooks or wrappers that change the conversation |
+| `unexpected-result` | The tool ran, but its result is not the expected one | `Output:` in the message. Then `expect` and `expectError` of the step |
+| `missing-step` | The agent never asked for this step | The issues above it. If there are none, the agent stopped early |
+| `credentials` | A request carried another key than the dummy key | `args`, `env`, and machine-wide settings of the agent |
+| `timeout` | The agent did not exit in time | A command that waits for input, or a low `timeoutMs` |
+| `exit` | The agent exited with an error or was stopped by a signal | `stderr.log` |
+| `final-message` | The agent reported another text than the last `reply` | Hooks or `args` that change the output |
+| `artifacts` | A file could not be saved | Free disk space and permissions of the artifact directory |
+| `cleanup` | A process or the sandbox could not be removed, or not checked | The process IDs in the message |
+
+## Codex on Linux
+
+If the output of a command contains `bwrap: No permissions to create a new namespace`, the system does not
+let Codex create its sandbox. The command did not run.
+
+- On Ubuntu 24.04, install bubblewrap and load its AppArmor profile, as the
+  [Codex documentation](https://learn.chatgpt.com/docs/sandboxing) describes. The
+  [CI workflow](../.github/workflows/ci.yml) has the commands.
+- In Docker, the default seccomp profile blocks user namespaces. The tests of this project pass in a
+  container with `--security-opt seccomp=unconfined --security-opt apparmor=unconfined
+  --security-opt systempaths=unconfined`. These options weaken the container, so use them only for scenarios
+  that you trust.
+
+Claude Code has no such requirement.
+
+## The test hangs or times out
+
+`timeoutMs` limits only the agent process. Setup and cleanup take extra time, so an outer test timeout
+must be longer. On a busy machine, an agent can need several seconds to start.
+
+## Report a problem
+
+Open an [issue](https://github.com/bvc3at/determinalism/issues/new/choose) with the complete error message.
+The message and the artifacts contain prompts, tool output, and absolute paths. Remove everything private
+before you publish them.

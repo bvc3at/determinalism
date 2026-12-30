@@ -1,11 +1,11 @@
 import { rm, writeFile } from "node:fs/promises";
 import type { AgentProfile, BackgroundRule } from "./agents/profile.ts";
-import { createArtifacts, saveArtifacts, type Artifacts } from "./artifacts.ts";
+import { type Artifacts, createArtifacts, saveArtifacts } from "./artifacts.ts";
 import { SetupError } from "./errors.ts";
-import { startModel, type Issue, type JournalRecord } from "./model.ts";
+import { type Issue, type JournalRecord, startModel } from "./model.ts";
 import { describeLeftovers, readVersion, resolveExecutable, runProcess } from "./process.ts";
 import { createSandbox, discardSandbox } from "./sandbox.ts";
-import { scenario, type Scenario } from "./scenario.ts";
+import { type Scenario, scenario } from "./scenario.ts";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** Largest delay that Node.js timers support. */
@@ -43,7 +43,8 @@ export interface RunResult {
   /** Output of the agent's `--version`. */
   version: string;
   exitCode: number | null;
-  signal: NodeJS.Signals | null;
+  /** Name of the signal that stopped the agent, such as "SIGKILL". */
+  signal: string | null;
   timedOut: boolean;
   durationMs: number;
   /** Last assistant message, as the agent reported it. */
@@ -119,7 +120,9 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         (name) => Object.hasOwn(defaults, name) && !REPLACEABLE.has(name),
       );
       if (reserved.length > 0) {
-        throw new SetupError(`"env" cannot replace ${reserved.join(", ")}. The run needs its own values.`);
+        throw new SetupError(
+          `"env" cannot replace ${reserved.join(", ")}. The run needs its own values.`,
+        );
       }
       const env = { ...defaults, ...options.env };
       const version = await readVersion(binary, sandbox.workspace, env, sandbox.root);
