@@ -32,18 +32,20 @@ async function runOwner(
   screens: string[],
   lingerSeconds?: number,
 ) {
-  const dir = await mkdtemp(join(tmpdir(), "determinalism test-"));
+  // The space and the dollar sign check that no program on the way to the agent splits or expands its path.
+  const dir = await mkdtemp(join(tmpdir(), "determinalism $test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "scenario.json"), JSON.stringify(scenarioData));
-  // The space in this path checks that no program on the way to the agent splits it.
   const installed = execFileSync("/bin/sh", ["-c", `command -v ${agent}`], { encoding: "utf8" }).trim();
   if (lingerSeconds === undefined) symlinkSync(installed, join(dir, agent));
   else {
+    // The script finds the agent through its own name, because a path in its source would be expanded.
+    symlinkSync(installed, join(dir, `${agent}.real`));
     // The trap keeps this shell alive when the terminal closes. The agent itself still gets the signal.
     const script = `#!/bin/sh
-[ "$1" = --version ] && exec "${installed}" "$@"
+[ "$1" = --version ] && exec "$0.real" "$@"
 trap : HUP
-"${installed}" "$@"
+"$0.real" "$@"
 sleep ${lingerSeconds}
 `;
     writeFileSync(join(dir, agent), script, { mode: 0o755 });
