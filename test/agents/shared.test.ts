@@ -72,7 +72,8 @@ describe("real agents", { concurrency: 2 }, () => {
     test(`${name} is stopped on timeout together with its command`, { timeout: 30_000 }, async (t) => {
       // An unusual duration identifies the command in the process list.
       const duration = `${60_000 + process.pid}.${name === "codex" ? 1 : 2}`;
-      const model = scenario([shell(`sleep ${duration}`), reply("DONE")]);
+      const command = `echo started > started.txt; sleep ${duration}`;
+      const model = scenario([shell(command), reply("DONE")]);
       const run = agent.run({ model, prompt: "Go", timeoutMs: 4_000 });
       const { result } = await failure(t, run);
       assert.deepEqual(
@@ -80,6 +81,8 @@ describe("real agents", { concurrency: 2 }, () => {
         ["timeout", "missing-step"],
       );
       assert.deepEqual(result.journal.map(({ outcome }) => outcome.kind), ["step"]);
+      // Otherwise the command may never have run, and its absence below would prove nothing.
+      assert.ok(existsSync(join(result.artifacts.workspace, "started.txt")));
       const processes = execFileSync("ps", ["-axo", "command="], { encoding: "utf8" });
       assert.ok(!processes.includes(`sleep ${duration}`));
       assert.equal(existsSync(result.sandboxRoot), false);
