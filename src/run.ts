@@ -4,7 +4,7 @@ import { createArtifacts, saveArtifacts, type Artifacts } from "./artifacts.ts";
 import { SetupError } from "./errors.ts";
 import { startModel, type Issue, type JournalRecord } from "./model.ts";
 import { readVersion, resolveExecutable, runProcess } from "./process.ts";
-import { createSandbox } from "./sandbox.ts";
+import { createSandbox, discardSandbox } from "./sandbox.ts";
 import { scenario, type Scenario } from "./scenario.ts";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -161,7 +161,7 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
       await server.stop();
     }
   } catch (error) {
-    await sandbox.remove();
+    await discardSandbox(sandbox, error);
     throw error;
   }
 

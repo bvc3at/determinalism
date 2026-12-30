@@ -70,7 +70,20 @@ export async function createSandbox(files: Readonly<Record<string, string>>): Pr
     }
     return sandbox;
   } catch (error) {
-    await remove();
+    await discardSandbox({ root, remove }, error);
     throw error;
+  }
+}
+
+/** Removes the sandbox after `error`. A failed removal is added to that error and never hides it. */
+export async function discardSandbox(
+  { root, remove }: Pick<Sandbox, "root" | "remove">,
+  error: unknown,
+): Promise<void> {
+  try {
+    await remove();
+  } catch (failure) {
+    if (!(error instanceof Error)) return;
+    error.message += `\nCould not remove the sandbox ${root}: ${(failure as Error).message}`;
   }
 }
