@@ -46,13 +46,15 @@
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && npm run typecheck && node --test --test-force-exit \"test/**/*.test.ts\"",
-    "test:offline": "npm run build && npm run typecheck && node --test --test-force-exit \"test/*.test.ts\""
+    "test:offline": "npm run build && npm run typecheck && node --test --test-force-exit \"test/*.test.ts\"",
+    "test:package": "node dev/scripts/test-package.ts"
   },
   "dependencies": {
     "@copilotkit/aimock": "1.62.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "publint": "0.3.25",
     "typescript": "^7.1.2"
   }
 }
