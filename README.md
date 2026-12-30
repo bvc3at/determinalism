@@ -88,6 +88,11 @@ Every tool step accepts these options:
 | `artifactsDir` | An empty or new directory for the saved files. Default: a new temp directory |
 | `background` | Extra optional requests to accept, as `{ name, textIncludes, reply }` |
 
+A `background` rule accepts a request that offers no tools and contains `textIncludes` anywhere in its
+instructions or conversation, including earlier messages. The match is case-sensitive, so choose a
+specific text. `reply` is the answer, and `name` labels the request in the journal. A request without
+tools can match only a background rule and never a scenario step.
+
 ### What is checked
 
 - Each step is served once, and only to a request that carries the prompt or the result of the
