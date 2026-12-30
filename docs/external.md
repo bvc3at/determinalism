@@ -79,14 +79,16 @@ set -eu
 : "${TMUX_TMPDIR:?A private tmux directory is required}"
 [ -z "${TMUX:-}" ] || exit 1
 finish() {
-  # kill-server returns before the agent has exited. So close the agent first and wait for tmux to end.
-  kill -HUP -- "-$(tmux display-message -p '#{pane_pid}')" || true
+  # kill-server can return while the agent is still running. Signal the pane's process group first.
+  agent=$(tmux display-message -p -t agent '#{pane_pid}' 2>/dev/null) || true
+  if [ -n "$agent" ]; then kill -HUP -- "-$agent" || true; fi
   deadline=$((SECONDS + 8))
   while [ "$SECONDS" -lt "$deadline" ] && tmux has-session 2>/dev/null; do sleep 0.1; done
   tmux kill-server 2>/dev/null || true
 }
 trap finish EXIT
-tmux new-session -d -x 150 -y 45 -c "$DETERMINALISM_WORKSPACE" 'exec "$DETERMINALISM_COMMAND"'
+tmux -f /dev/null new-session -d -s agent -x 150 -y 45 \
+  -c "$DETERMINALISM_WORKSPACE" 'exec "$DETERMINALISM_COMMAND"'
 until tmux capture-pane -p | grep -q "for shortcuts"; do sleep 0.1; done
 tmux send-keys -l "$DETERMINALISM_PROMPT"
 until tmux capture-pane -p | grep -q "$DETERMINALISM_PROMPT"; do sleep 0.1; done
