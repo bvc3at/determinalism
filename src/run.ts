@@ -43,7 +43,8 @@ export interface RunResult {
   /** Output of the agent's `--version`. */
   version: string;
   exitCode: number | null;
-  signal: NodeJS.Signals | null;
+  /** Name of the signal that stopped the agent, such as "SIGKILL". */
+  signal: string | null;
   timedOut: boolean;
   durationMs: number;
   /** Last assistant message, as the agent reported it. */
