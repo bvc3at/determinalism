@@ -170,7 +170,7 @@ describe("headless runs", { concurrency: 4 }, () => {
     const results = settled.map((outcome) =>
       outcome.status === "fulfilled" ? outcome.value : (outcome.reason as RunError).result,
     );
-    results.forEach((result) => cleanUp(t, result));
+    for (const result of results) cleanUp(t, result);
 
     assert.deepEqual(
       results.map(({ issues }) => issues[0]?.code),
