@@ -3,7 +3,7 @@ import type { AgentProfile, BackgroundRule } from "./agents/profile.ts";
 import { createArtifacts, saveArtifacts, type Artifacts } from "./artifacts.ts";
 import { SetupError } from "./errors.ts";
 import { startModel, type Issue, type JournalRecord } from "./model.ts";
-import { readVersion, resolveExecutable, runProcess } from "./process.ts";
+import { describeLeftovers, readVersion, resolveExecutable, runProcess } from "./process.ts";
 import { createSandbox, discardSandbox } from "./sandbox.ts";
 import { scenario, type Scenario } from "./scenario.ts";
 
@@ -135,17 +135,8 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         ...checkOutcome(model, journal, { ...outcome, finalMessage }, timeoutMs),
         ...modelIssues.filter(({ code }) => code === "missing-step"),
       ];
-      if (survivors.length > 0) {
-        issues.push({
-          code: "cleanup",
-          message: `Could not stop the processes ${survivors.join(", ")}.`,
-        });
-      }
-      if (cleanupError !== undefined) {
-        issues.push({
-          code: "cleanup",
-          message: `Could not check for leftover processes: ${cleanupError}`,
-        });
+      for (const message of describeLeftovers({ survivors, cleanupError })) {
+        issues.push({ code: "cleanup", message });
       }
       const errors = await saveArtifacts(artifacts, {
         workspace: sandbox.workspace,

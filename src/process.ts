@@ -35,7 +35,7 @@ export interface ProcessResult {
   durationMs: number;
   /** Processes of this run that survived SIGKILL. Normally empty. */
   survivors: number[];
-  /** Why the processes of this run could not be listed. Some of them may still be alive. */
+  /** Why the processes of this run could not all be listed. Some of them may still be alive. */
   cleanupError: string | undefined;
 }
 
@@ -62,13 +62,17 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
     let survivors: number[] = [];
     let cleanupError: string | undefined;
     const tracked = new Map<number, ProcessInfo>();
+    const scope: Scope = {
+      leader: child.pid!,
+      sandboxRoot: options.sandboxRoot,
+      tracked,
+      onIncomplete: (reason) => (cleanupError = reason),
+    };
     if (!(await settlesWithin(exited, options.timeoutMs))) {
       timedOut = true;
       // Agents run commands in separate sessions. Record them before their parent disappears.
       try {
-        for (const info of await findOwned(child.pid!, options.sandboxRoot, tracked)) {
-          tracked.set(info.pid, info);
-        }
+        for (const info of await findOwned(scope)) tracked.set(info.pid, info);
       } catch (error) {
         // The agent must be stopped even when its processes cannot be listed.
         cleanupError = (error as Error).message;
@@ -82,7 +86,7 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
     }
     const durationMs = Math.round(performance.now() - started);
     try {
-      survivors = await killOwned(child.pid!, options.sandboxRoot, tracked);
+      survivors = await killOwned(scope);
     } catch (error) {
       cleanupError = (error as Error).message;
       signalGroup(child.pid, "SIGKILL");
@@ -164,7 +168,7 @@ export async function readVersion(
   env: Readonly<Record<string, string>>,
   sandboxRoot: string,
 ): Promise<string> {
-  const { exitCode, signal, timedOut, stdout, stderr } = await runProcess({
+  const { exitCode, signal, timedOut, stdout, stderr, survivors, cleanupError } = await runProcess({
     command,
     args: ["--version"],
     cwd,
@@ -178,10 +182,21 @@ export async function readVersion(
     : signal
       ? `it was stopped by ${signal}`
       : `it exited with code ${exitCode}`;
-  const details = stderr.trim();
+  const details = [stderr.trim(), ...describeLeftovers({ survivors, cleanupError })];
   throw new SetupError(
-    `"${command} --version" failed: ${reason}.${details === "" ? "" : `\n${details}`}`,
+    [`"${command} --version" failed: ${reason}.`, ...details].filter((line) => line !== "").join("\n"),
   );
+}
+
+/** Explains which processes of a finished run may still be alive. Normally empty. */
+export function describeLeftovers({
+  survivors,
+  cleanupError,
+}: Pick<ProcessResult, "survivors" | "cleanupError">): string[] {
+  return [
+    ...(survivors.length > 0 ? [`Could not stop the processes ${survivors.join(", ")}.`] : []),
+    ...(cleanupError ? [`Could not check for leftover processes: ${cleanupError}`] : []),
+  ];
 }
 
 interface ProcessInfo {
@@ -190,15 +205,20 @@ interface ProcessInfo {
   pgid: number;
 }
 
-async function killOwned(
-  leader: number,
-  sandboxRoot: string,
-  tracked: ReadonlyMap<number, ProcessInfo>,
-): Promise<number[]> {
+/** What identifies the processes of one run. */
+interface Scope {
+  leader: number;
+  sandboxRoot: string;
+  tracked: ReadonlyMap<number, ProcessInfo>;
+  /** Called when a list of processes is usable but lacks information. */
+  onIncomplete: (reason: string) => void;
+}
+
+async function killOwned(scope: Scope): Promise<number[]> {
   let owned: ProcessInfo[] = [];
   // Repeat, because a process can fork between the scan and the signal.
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    owned = await findOwned(leader, sandboxRoot, tracked);
+    owned = await findOwned(scope);
     if (owned.length === 0) return [];
     for (const { pid } of owned) signal(pid, "SIGKILL");
     await delay(50);
@@ -210,12 +230,9 @@ async function killOwned(
  * Lists live processes of a run: the agent's process group, its descendants, processes tracked
  * earlier, and processes whose working directory is inside the sandbox.
  */
-async function findOwned(
-  leader: number,
-  sandboxRoot: string,
-  tracked: ReadonlyMap<number, ProcessInfo>,
-): Promise<ProcessInfo[]> {
-  const processes = await listProcesses();
+async function findOwned(scope: Scope): Promise<ProcessInfo[]> {
+  const { leader, sandboxRoot, tracked, onIncomplete } = scope;
+  const processes = await (process.platform === "linux" ? listFromProc() : listWithTools(onIncomplete));
   const isInSandbox = ({ cwd }: LiveProcess) =>
     cwd !== undefined && (cwd === sandboxRoot || cwd.startsWith(sandboxRoot + sep));
   // A live leader is found through its group, which has the same ID. The ID alone proves nothing,
@@ -240,10 +257,6 @@ interface LiveProcess extends ProcessInfo {
   cwd: string | undefined;
 }
 
-function listProcesses(): Promise<LiveProcess[]> {
-  return process.platform === "linux" ? listFromProc() : listWithTools();
-}
-
 async function listFromProc(): Promise<LiveProcess[]> {
   const pids = (await readdir("/proc")).filter((entry) => /^\d+$/.test(entry));
   const processes = await Promise.all(
@@ -260,14 +273,18 @@ async function listFromProc(): Promise<LiveProcess[]> {
   return processes.flat();
 }
 
-async function listWithTools(): Promise<LiveProcess[]> {
+async function listWithTools(onIncomplete: Scope["onIncomplete"]): Promise<LiveProcess[]> {
   const options = { maxBuffer: 1 << 24, timeout: LIST_TIMEOUT_MS, killSignal: "SIGKILL" } as const;
   const user = String(process.getuid!());
   const [ps, lsof] = await Promise.all([
     run("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat="], options),
-    // lsof exits with 1 when it cannot inspect some process, and its output is still valid.
     run("/usr/sbin/lsof", ["-w", "-a", "-u", user, "-d", "cwd", "-Fpn"], options).catch(
-      (error: { stdout?: string }) => ({ stdout: error.stdout ?? "" }),
+      (error: Error & { code?: unknown; stdout?: string }) => {
+        // lsof exits with 1 when it cannot inspect some process, and its output is still valid. After
+        // any other failure, the list from ps still finds most processes.
+        if (error.code !== 1) onIncomplete(`working directories are unknown. ${error.message}`);
+        return { stdout: error.stdout ?? "" };
+      },
     ),
   ]);
   const directories = new Map<number, string>();
