@@ -83,6 +83,13 @@ describe("headless runs", { concurrency: 4 }, () => {
     for (const name of ["HOME", "TMPDIR", "CODEX_HOME", ...directories]) {
       assert.ok(environment[name]?.startsWith(result.sandboxRoot), `${name}=${environment[name]}`);
     }
+    // Requests to other hosts fail at a closed port, and a proxy of the caller is not inherited.
+    for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
+      assert.equal(environment[name], "http://127.0.0.1:9");
+      assert.equal(environment[name.toLowerCase()], "http://127.0.0.1:9");
+    }
+    assert.equal(environment.NO_PROXY, "127.0.0.1,localhost");
+    assert.equal(environment.no_proxy, "127.0.0.1,localhost");
     const allowed =
       /^(PATH|HOME|TMPDIR|XDG_\w+|SHELL|LANG|TZ|NO_COLOR|GIT_CONFIG_\w+|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|CODEX_HOME|DETERMINALISM_API_KEY|SCRIPTED_AGENT|__CF_USER_TEXT_ENCODING)$/;
     assert.deepEqual(Object.keys(environment).filter((name) => !allowed.test(name)), []);
