@@ -1,0 +1,96 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parseResponsesRequest, type ModelRequest } from "../wire.ts";
+import type { AgentProfile } from "./profile.ts";
+
+const API_KEY_VARIABLE = "DETERMINALISM_API_KEY";
+
+export const codexProfile: AgentProfile = {
+  name: "codex",
+  endpoint: "/v1/responses",
+  // Codex retries every other client error for several seconds.
+  rejectStatus: 400,
+  callIdPrefix: "call_det_",
+  background: [
+    // Sent by the TUI. `codex exec` does not send it.
+    {
+      name: "title",
+      textIncludes: "Generate a concise, single-line task title",
+      reply: "Scripted session",
+    },
+  ],
+
+  parseRequest(body) {
+    const request = parseResponsesRequest(body);
+    return request && withExitStatus(request);
+  },
+
+  toNativeCall(step) {
+    switch (step.type) {
+      case "shell":
+        // The longest wait Codex allows. A shorter one returns before slow commands finish.
+        return { name: "exec_command", input: { cmd: step.command, yield_time_ms: 30_000 } };
+      case "tool":
+        return { name: step.name, input: step.input };
+      default:
+        return undefined;
+    }
+  },
+
+  async prepare({ modelUrl, apiKey, home, workspace, scratch, prompt, extraArgs }) {
+    const codexHome = join(home, ".codex");
+    const lastMessage = join(scratch, "last-message.txt");
+    await mkdir(codexHome, { recursive: true });
+    // JSON strings are valid TOML basic strings.
+    await writeFile(
+      join(codexHome, "config.toml"),
+      [
+        // Codex has no metadata for this name, so its tool set does not depend on a real model.
+        'model = "determinalism"',
+        'model_provider = "determinalism"',
+        'approval_policy = "never"',
+        'sandbox_mode = "workspace-write"',
+        "check_for_update_on_startup = false",
+        "[analytics]",
+        "enabled = false",
+        "[model_providers.determinalism]",
+        'name = "determinalism"',
+        `base_url = ${JSON.stringify(`${modelUrl}/v1`)}`,
+        'wire_api = "responses"',
+        `env_key = "${API_KEY_VARIABLE}"`,
+        `[projects.${JSON.stringify(workspace)}]`,
+        'trust_level = "trusted"',
+        "",
+      ].join("\n"),
+    );
+    return {
+      args: [
+        "exec",
+        "--skip-git-repo-check",
+        "--output-last-message",
+        lastMessage,
+        ...extraArgs,
+        "--",
+        prompt,
+      ],
+      env: { CODEX_HOME: codexHome, [API_KEY_VARIABLE]: apiKey },
+      transcripts: join(codexHome, "sessions"),
+      finalMessage: () => readFile(lastMessage, "utf8").catch(() => undefined),
+    };
+  },
+};
+
+/** Codex reports the exit status as text above the output of a command. */
+function withExitStatus(request: ModelRequest): ModelRequest {
+  return {
+    ...request,
+    toolResults: request.toolResults.map((result) => {
+      const header = result.output.split(/^Output:$/m, 1)[0]!;
+      const exitCode = /^Process exited with code (-?\d+)$/m.exec(header)?.[1];
+      if (exitCode !== undefined) return { ...result, isError: exitCode !== "0" };
+      // The command outlived the longest wait, so its result is incomplete.
+      if (/^Process running with session ID /m.test(header)) return { ...result, isError: true };
+      return result;
+    }),
+  };
+}

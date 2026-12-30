@@ -1,0 +1,275 @@
+// Drives the model server with synthetic requests, so every protocol violation is reproducible.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { claudeProfile } from "../src/agents/claude.ts";
+import { codexProfile } from "../src/agents/codex.ts";
+import type { AgentProfile, BackgroundRule } from "../src/agents/profile.ts";
+import { startModel } from "../src/model.ts";
+import { read, reply, scenario, shell, write, type Scenario } from "../src/scenario.ts";
+
+const API_KEY = "dummy";
+const PROMPT = "Check status";
+
+type Item = Record<string, unknown>;
+
+async function start(
+  t: TestContext,
+  profile: AgentProfile,
+  model: Scenario,
+  background: BackgroundRule[] = [],
+) {
+  const server = await startModel({
+    scenario: model,
+    profile,
+    workspace: "/workspace",
+    prompt: PROMPT,
+    apiKey: API_KEY,
+    background,
+  });
+  t.after(() => server.stop());
+  const send = async (body: unknown, path = profile.endpoint, key = API_KEY) => {
+    const response = await fetch(server.url + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+    return { status: response.status, text: await response.text() };
+  };
+  const codes = () => server.verify().issues.map((issue) => issue.code);
+  return { ...server, send, codes };
+}
+
+const user = (text: string): Item => ({ role: "user", content: [{ type: "input_text", text }] });
+const call = (id: string): Item => ({
+  type: "function_call",
+  call_id: id,
+  name: "exec_command",
+  arguments: "{}",
+});
+const output = (id: string, text: string, exitCode = 0): Item => ({
+  type: "function_call_output",
+  call_id: id,
+  output: `Process exited with code ${exitCode}\nOutput:\n${text}`,
+});
+const codexRequest = (...input: Item[]) => ({
+  model: "test",
+  stream: true,
+  input,
+  tools: [{ type: "function", name: "exec_command", parameters: {} }],
+});
+const claudeRequest = (...messages: Item[]) => ({
+  model: "test",
+  max_tokens: 100,
+  // Streamed tool input is split into chunks, which hides the paths from the assertions.
+  stream: false,
+  messages,
+  tools: ["Write", "Read", "Bash"].map((name) => ({ name, input_schema: { type: "object" } })),
+});
+
+const SHELL = scenario([shell("printf OK", { id: "call_a", expect: "OK" }), reply("DONE")]);
+
+test("a complete exchange has no issues", async (t) => {
+  const model = await start(t, codexProfile, SHELL);
+  assert.match((await model.send(codexRequest(user(PROMPT)))).text, /"call_id":"call_a"/);
+  const last = await model.send(codexRequest(user(PROMPT), call("call_a"), output("call_a", "OK")));
+  assert.match(last.text, /DONE/);
+  assert.deepEqual(model.verify().issues, []);
+});
+
+test("skipped steps are reported", async (t) => {
+  const model = await start(t, codexProfile, SHELL);
+  assert.deepEqual(model.codes(), ["missing-step", "missing-step"]);
+  await model.send(codexRequest(user(PROMPT)));
+  assert.deepEqual(model.codes(), ["missing-step"]);
+  assert.equal(model.verify().issues[0]?.step, 2);
+});
+
+test("each step is served once, even for simultaneous requests", async (t) => {
+  const model = await start(t, codexProfile, SHELL);
+  const responses = await Promise.all([1, 2, 3].map(() => model.send(codexRequest(user(PROMPT)))));
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 400, 400]);
+  assert.deepEqual(model.codes(), ["duplicate-step", "duplicate-step", "missing-step"]);
+});
+
+test("a repeated final request is reported as a duplicate", async (t) => {
+  const model = await start(t, codexProfile, SHELL);
+  await model.send(codexRequest(user(PROMPT)));
+  const last = codexRequest(user(PROMPT), call("call_a"), output("call_a", "OK"));
+  await model.send(last);
+  assert.equal((await model.send(last)).status, 400);
+  assert.deepEqual(model.codes(), ["duplicate-step"]);
+});
+
+const wrongResults: [string, Item[], string][] = [
+  ["another call ID", [call("call_b"), output("call_b", "OK")], "wrong-call-id"],
+  ["the wrong output", [call("call_a"), output("call_a", "NO")], "unexpected-result"],
+  ["a failed command", [call("call_a"), output("call_a", "OK", 1)], "unexpected-result"],
+  ["no result", [call("call_a"), user("Still there?")], "missing-result"],
+  [
+    "an extra result",
+    [call("call_a"), call("call_b"), output("call_a", "OK"), output("call_b", "OK")],
+    "unexpected-request",
+  ],
+  [
+    // The right result is present, but it belongs to an earlier model output.
+    "a stale result from the history",
+    [call("call_a"), output("call_a", "OK"), { role: "assistant", content: "Old" }, user("Next")],
+    "missing-result",
+  ],
+];
+for (const [name, items, code] of wrongResults) {
+  test(`${name} does not release the reply`, async (t) => {
+    const model = await start(t, codexProfile, SHELL);
+    await model.send(codexRequest(user(PROMPT)));
+    const response = await model.send(codexRequest(user(PROMPT), ...items));
+    assert.equal(response.status, 400);
+    assert.doesNotMatch(response.text, /DONE/);
+    assert.deepEqual(model.codes(), [code, "missing-step"]);
+  });
+}
+
+test("a command that is still running does not count as finished", async (t) => {
+  const model = await start(t, codexProfile, SHELL);
+  await model.send(codexRequest(user(PROMPT)));
+  const running = "Process running with session ID 7\nOutput:\nOK";
+  const item = { type: "function_call_output", call_id: "call_a", output: running };
+  await model.send(codexRequest(user(PROMPT), call("call_a"), item));
+  assert.deepEqual(model.codes(), ["unexpected-result", "missing-step"]);
+});
+
+test("a resumed conversation can reuse a call ID from its history", async (t) => {
+  const model = await start(t, codexProfile, SHELL);
+  const history = [
+    user("Earlier prompt"),
+    call("call_a"),
+    output("call_a", "OK"),
+    { role: "assistant", content: [{ type: "output_text", text: "Earlier reply" }] },
+    user(PROMPT),
+  ];
+  assert.match((await model.send(codexRequest(...history))).text, /"call_id":"call_a"/);
+  const next = codexRequest(...history, call("call_a"), output("call_a", "OK"));
+  assert.match((await model.send(next)).text, /DONE/);
+  assert.deepEqual(model.verify().issues, []);
+});
+
+const strangers: [string, unknown, RegExp][] = [
+  ["without tools", { ...codexRequest(user(PROMPT)), tools: [] }, /offers no tools/],
+  ["with another prompt", codexRequest(user("Something else")), /does not contain the prompt/],
+  [
+    "without the scripted tool",
+    { ...codexRequest(user(PROMPT)), tools: [{ type: "function", name: "other" }] },
+    /does not offer the tool "exec_command"/,
+  ],
+  ["with malformed JSON", "{", /is not a model request/],
+];
+for (const [name, body, message] of strangers) {
+  test(`a request ${name} is reported and does not consume a step`, async (t) => {
+    const model = await start(t, codexProfile, SHELL);
+    assert.equal((await model.send(body)).status, 400);
+    const [issue] = model.verify().issues;
+    assert.equal(issue?.code, "unexpected-request");
+    assert.match(issue!.message, message);
+    assert.equal((await model.send(codexRequest(user(PROMPT)))).status, 200);
+  });
+}
+
+test("a request to an unknown path is reported", async (t) => {
+  const model = await start(t, codexProfile, scenario([reply("DONE")]));
+  await model.send(codexRequest(user(PROMPT)));
+  // AIMock answers this path but does not journal it.
+  assert.equal((await fetch(`${model.url}/v1/models`)).status, 404);
+  const { issues, journal } = model.verify();
+  assert.deepEqual(issues.map(({ code, request }) => [code, request]), [["unexpected-request", 2]]);
+  assert.equal(journal[1]?.path, "/v1/models");
+});
+
+test("a credential other than the dummy key is reported without its value", async (t) => {
+  const model = await start(t, codexProfile, scenario([reply("DONE")]));
+  await model.send(codexRequest(user(PROMPT)), "/v1/responses", "real-secret");
+  assert.deepEqual(model.codes(), ["credentials"]);
+  assert.doesNotMatch(JSON.stringify(model.verify()), /real-secret/);
+});
+
+const titles: [AgentProfile, Item][] = [
+  [
+    codexProfile,
+    { ...codexRequest(user(`Generate a concise, single-line task title. ${PROMPT}`)), tools: [] },
+  ],
+  [
+    claudeProfile,
+    {
+      ...claudeRequest({ role: "user", content: PROMPT }),
+      system: "Write the title in the predominant language of the session.",
+      tools: [],
+    },
+  ],
+];
+for (const [profile, request] of titles) {
+  test(`known ${profile.name} title requests are optional and repeatable`, async (t) => {
+    const model = await start(t, profile, scenario([reply("DONE")]));
+    for (let i = 0; i < 2; i += 1) {
+      const title = await model.send(request);
+      assert.equal(title.status, 200);
+      assert.doesNotMatch(title.text, /DONE/);
+    }
+    assert.deepEqual(model.codes(), ["missing-step"]);
+    assert.deepEqual(model.verify().journal[0]?.outcome, { kind: "background", rule: "title" });
+  });
+}
+
+test("callers can allow more background requests", async (t) => {
+  const rule = { name: "summary", textIncludes: "Summarize", reply: "Short" };
+  const model = await start(t, codexProfile, scenario([reply("DONE")]), [rule]);
+  await model.send({ ...codexRequest(user("Summarize this")), tools: [] });
+  await model.send(codexRequest(user(PROMPT)));
+  assert.deepEqual(model.verify().issues, []);
+});
+
+test("Claude file steps use absolute paths and check the error flag", async (t) => {
+  const steps = scenario([
+    write("notes/moon.md", "moon", { id: "w" }),
+    read("missing.md", { id: "r", expectError: true }),
+    reply("DONE"),
+  ]);
+  const model = await start(t, claudeProfile, steps);
+  const prompt = { role: "user", content: PROMPT };
+  const use = (id: string) => ({
+    role: "assistant",
+    content: [{ type: "tool_use", id, name: "X", input: {} }],
+  });
+  const result = (id: string, isError: boolean) => ({
+    role: "user",
+    content: [
+      {
+        type: "tool_result",
+        tool_use_id: id,
+        content: [{ type: "text", text: "out" }],
+        is_error: isError,
+      },
+      { type: "text", text: "<system-reminder>extra</system-reminder>" },
+    ],
+  });
+  assert.match((await model.send(claudeRequest(prompt))).text, /\/workspace\/notes\/moon\.md/);
+  assert.equal((await model.send(claudeRequest(prompt, use("w"), result("w", true)))).status, 413);
+  assert.match(
+    (await model.send(claudeRequest(prompt, use("w"), result("w", false)))).text,
+    /\/workspace\/missing\.md/,
+  );
+  const history = [prompt, use("w"), result("w", false), use("r")];
+  assert.equal((await model.send(claudeRequest(...history, result("r", false)))).status, 413);
+  assert.match((await model.send(claudeRequest(...history, result("r", true)))).text, /DONE/);
+  assert.deepEqual(model.codes(), ["unexpected-result", "unexpected-result"]);
+});
+
+test("an action without a native tool is rejected before the start", async () => {
+  await assert.rejects(
+    startModel({
+      scenario: scenario([write("a.txt", "a"), reply("DONE")]),
+      profile: codexProfile,
+      workspace: "/workspace",
+      prompt: PROMPT,
+      apiKey: API_KEY,
+    }),
+    /Step 1 \(write\): codex has no native tool for "write"/,
+  );
+});
