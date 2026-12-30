@@ -33,7 +33,11 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           TITLE: ${{ github.event.pull_request.title }}
-        run: cog --config .config/cog.toml verify -- "$TITLE"
+        # cog reads the author from the Git configuration and crashes without one.
+        run: |
+          git config user.name cog
+          git config user.email cog@example.invalid
+          cog --config .config/cog.toml verify -- "$TITLE"
       - name: Check all commits
         if: github.event_name == 'push'
         run: cog --config .config/cog.toml check
