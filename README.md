@@ -10,15 +10,15 @@ Now we have a real terminal and fake AI.
 ---
 
 Determinalism runs a real coding-agent CLI against a scripted model on your machine. The agent
-executes real tools and writes its real history. The model only says what you scripted, and only
-after the agent returned the result you expected.
+executes real tools and writes its own history. After a tool call, the model waits for the expected
+result before it continues.
 
 Use it to test whatever depends on an agent CLI, such as a transcript parser, a hook, or a wrapper,
 without a live model, an account, or tokens.
 
 ```ts
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import { codex, reply, scenario, shell } from "determinalism";
 
 const model = scenario([
@@ -28,12 +28,21 @@ const model = scenario([
 
 const result = await codex.run({ model, prompt: "Check status" });
 
-assert.equal(result.finalMessage, "DONE");
-const rollout = readFileSync(result.artifacts.transcripts[0], "utf8");
+try {
+  const [path] = result.artifacts.transcripts;
+  assert.ok(path, "Codex did not save a transcript");
+  const rollout = await readFile(path, "utf8");
+  assert.ok(rollout.trim(), "The transcript is empty");
+} finally {
+  await rm(result.artifacts.dir, { recursive: true, force: true });
+}
 ```
 
-`run()` resolves only when every check passed. No assertion is needed to catch a broken run. When a
-check fails, the error says which one and why:
+`run()` checks the model exchange, the agent's exit status and the final reply. Your test checks the
+[effects it depends on](docs/runs.md#what-your-test-checks). Here we check that Codex saved a nonempty
+transcript and remove the saved files when we finish.
+
+If a built-in check fails, the error explains what went wrong.
 
 ```text
 codex run failed (codex-cli 0.180.0):

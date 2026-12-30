@@ -27,28 +27,55 @@ check passed.
 - No request to the model server carried an `x-api-key` or `Authorization` value other than the dummy
   key.
 
+## What your test checks
+
+Check the effects your code depends on. For a file edit, read the saved file in `artifacts.workspace`
+and compare its contents with what you expected. For a [hook](../examples/claude-hook.test.ts), check the
+event the hook received.
+
+The library copies the transcripts the agent wrote. A successful run can have no transcripts, for
+example when Codex runs with `--ephemeral`. A [parser test](../examples/transcript-parser.test.ts)
+should check that the transcript exists and compare the parsed events with the expected actions.
+
+## RunResult
+
+On success, `run()` returns a `RunResult`. If a built-in check fails, `RunError.result` has the same fields.
+
+| Field | Meaning |
+| --- | --- |
+| `agent`, `version` | Profile name and the CLI's `--version` output |
+| `exitCode`, `signal` | Exit code or signal name. The unused field is `null` |
+| `timedOut`, `durationMs` | Whether the process timed out and how long it ran in milliseconds |
+| `finalMessage` | Final assistant text, or `undefined` if the agent reported none |
+| `stdout`, `stderr` | Captured output of the agent process |
+| `journal` | Requests in order, with the matched step, background rule or rejection and any tool results |
+| `issues` | Failed checks and their messages. Empty on success |
+| `artifacts` | Paths to the [saved files](#saved-files), including an array of transcript paths |
+| `sandboxRoot` | Original temporary directory. After cleanup, read the copies in `artifacts` |
+
 ## Errors
 
-`run()` throws a `SetupError` when the agent could not be started. The agent did not run, so there is no
-result and there are no saved files.
+`SetupError` means the main run did not start. The CLI may already have run with `--version`.
+The library has no run result or artifacts to return.
 
-It throws a `RunError` when a check failed. The message lists every issue, and only this error has an
-`error.result`, with the same data as a successful run. [Troubleshooting](troubleshooting.md) explains the
-issue codes.
+`RunError` lists the issues that caused the run to fail. [Troubleshooting](troubleshooting.md) explains
+each issue code.
 
 ## Saved files
 
-Successful runs and runs that fail with a `RunError` save the same files in `result.artifacts.dir`:
+On success or `RunError`, the library saves the available evidence in `result.artifacts.dir`.
 
 | File | Content |
 | --- | --- |
-| `report.json` | Machine-readable summary with `ok`, `issues`, versions, and timing |
-| `journal.json` | Every request to the model server, with its body |
-| `transcripts/` | The transcripts that the agent wrote |
+| `report.json` | Machine-readable summary with `ok`, `issues`, agent version and timing |
+| `journal.json` | Requests to the local server and their outcomes. Only model requests include bodies |
+| `transcripts/` | Copies of the agent's history files, if present |
 | `workspace/` | The workspace as the agent left it |
 | `stdout.log`, `stderr.log` | Output of the agent |
 
-A file that cannot be saved is reported as an `artifacts` issue, and the others are still saved.
+The journal includes request bodies for POSTs to the profile's model endpoint. For other paths or
+HTTP methods it records the method, path, status and rejection.
+If saving a file fails, the library reports an `artifacts` issue and still tries to save the others.
 
 These files stay after the run, and you decide when to delete them. They contain prompts and absolute
 paths, so review them before you share them.

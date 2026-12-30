@@ -12,7 +12,7 @@ To keep the files of a test in a known place, set `artifactsDir` to a new direct
 
 ## Setup errors
 
-A `SetupError` means that the agent did not start.
+A `SetupError` means the main run did not start. The CLI may have run with `--version`.
 
 | Message | Cause |
 | --- | --- |
@@ -24,9 +24,15 @@ A `SetupError` means that the agent did not start.
 
 ## Issue codes
 
+For an unexpected request, start with its number in the error message. Find that entry in
+`journal.json` and check its path and any messages or tool results. If the agent was doing something
+optional, such as generating a title, choose a [background rule](scenarios.md#background-requests)
+that matches a distinctive instruction. A broad rule can hide an unrelated request because it also
+searches earlier messages.
+
 | Code | Meaning | What to check |
 | --- | --- | --- |
-| `unexpected-request` | A request does not belong to the scenario | The message says why. If the agent sends an extra request without tools, add a [background rule](scenarios.md#background-requests) |
+| `unexpected-request` | A request does not belong to the scenario | The reason in the message and the matching journal entry |
 | `duplicate-step` | The agent repeated a request that was already answered | Retries of the agent, for example after a lost connection |
 | `missing-result` | The request has no result for the current call | Whether the agent refused the call |
 | `wrong-call-id` | The result belongs to another call | Hooks or wrappers that change the conversation |

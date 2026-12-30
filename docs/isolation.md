@@ -1,15 +1,15 @@
 # Isolation and security
 
-A run must not touch your agent configuration, use your account, or depend on your machine. This page
-says how far that goes.
+By default, Determinalism configures the agent to use a local model and temporary settings. You can
+run a test without signing in. The agent and its tools still run on your machine.
 
 **Scripted commands are real.** Codex runs them in its own `workspace-write` sandbox. Claude Code runs
 them with your permissions, so script only commands that you would run yourself.
 
 ## What a run gets
 
-Each run gets a new home directory, XDG directories, workspace, and model server on `127.0.0.1`. After
-the run, the remaining processes of the agent are stopped and the sandbox is deleted.
+Each run gets a new home directory, XDG directories, workspace and model server on `127.0.0.1`. After
+the run, the library tries to stop leftover processes and delete the sandbox. See [Known limits](#known-limits).
 
 ## Environment
 
@@ -29,14 +29,16 @@ still reach the network.
 
 ## Credentials
 
-The agent gets a dummy key. The model server compares the key of every request with it, and another value
-fails the run with a `credentials` issue. The issue does not contain the value. The journal has request
-bodies and no headers.
+The agent gets a dummy key. When a request reaches the local server with an `x-api-key` or
+`Authorization` header, the server compares the credential with that key. A different value fails
+the run with a `credentials` issue. The issue omits the value and the journal omits request headers.
+This check covers only requests that reach the local server.
 
 ## Data
 
 - The library itself sends nothing to other hosts and has no telemetry.
-- The model server is on your machine and listens only on `127.0.0.1`. No live model sees the prompt.
+- The model server listens only on `127.0.0.1`. With the default profile, the agent sends the prompt
+  there. Custom arguments, extra environment variables or machine-wide settings can redirect traffic.
 - The library writes to the sandbox and to the artifact directory. The sandbox is deleted after the run,
   and the artifacts stay until you delete them.
 - Artifacts contain prompts, tool results, and absolute paths. Review them before you share them, for

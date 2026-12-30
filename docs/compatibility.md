@@ -10,9 +10,10 @@
 | macOS | 15, arm64 | 26, x86_64 |
 | Linux | Ubuntu 24.04, x86_64 | Debian 12 in a container, x86_64 |
 
-Other versions of the agents often work, but nobody checked them. An update of an agent can change its
-requests, its tools, or its transcript. The run then fails with an [issue](troubleshooting.md) and does
-not pass by accident.
+Other versions may work. If an update changes the requests or tool results so they no longer match the
+scenario, the run fails with an [issue](troubleshooting.md). A change to a transcript format or hook
+event can leave the model exchange unchanged. [Test those effects](runs.md#what-your-test-checks)
+against each agent version you support.
 
 Windows is not supported.
 
@@ -20,8 +21,8 @@ Windows is not supported.
 
 - One prompt and one turn per run. There is no resume, terminal UI, or attachment to an agent that
   another program started.
-- The prompt must reach the model unchanged, so prompts that the agent expands, such as slash commands,
-  fail.
+- The new user message must contain the original prompt. A slash command can fail if the agent
+  replaces the prompt with its expansion.
 
 ### Codex
 
