@@ -2,7 +2,7 @@
 // Stands in for `codex exec` in tests of failures that the real CLI does not produce on demand.
 // SCRIPTED_AGENT selects the behavior. The default is a correct run.
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 if (process.argv.includes("--version")) {
@@ -49,6 +49,11 @@ if (mode === "hang") {
   writeFileSync("pids.json", JSON.stringify([process.pid, child.pid]));
   setInterval(() => {}, 1000);
   await new Promise(() => {});
+}
+if (mode === "blocks-file") {
+  // A directory in its place makes it impossible to write the file.
+  rmSync(process.env.SCRIPTED_AGENT_BLOCKED_FILE, { force: true });
+  mkdirSync(process.env.SCRIPTED_AGENT_BLOCKED_FILE);
 }
 if (mode === "background") await send([user("Generate a concise, single-line task title")], []);
 if (mode === "stranger") await send([user("Who are you?")], []);

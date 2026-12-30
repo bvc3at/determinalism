@@ -144,9 +144,7 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         stdout: outcome.stdout,
         stderr: outcome.stderr,
       });
-      for (const error of errors) {
-        issues.push({ code: "artifacts", message: `Could not save an artifact: ${error.message}` });
-      }
+      issues.push(...errors.map(artifactIssue));
       result = {
         agent: profile.name,
         version,
@@ -171,7 +169,11 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
     const message = `Could not remove the sandbox: ${(error as Error).message}`;
     result.issues.push({ code: "cleanup", message });
   }
-  await writeFile(result.artifacts.report, `${JSON.stringify(toReport(result), null, 2)}\n`);
+  try {
+    await writeFile(result.artifacts.report, `${JSON.stringify(toReport(result), null, 2)}\n`);
+  } catch (error) {
+    result.issues.push(artifactIssue(error as Error));
+  }
   if (result.issues.length > 0) throw new RunError(describeFailure(result), result);
   return result;
 }
@@ -214,6 +216,10 @@ function checkOutcome(
     });
   }
   return issues;
+}
+
+function artifactIssue(error: Error): Issue {
+  return { code: "artifacts", message: `Could not save an artifact: ${error.message}` };
 }
 
 /** The report leaves out bulky data that has its own artifact file. */

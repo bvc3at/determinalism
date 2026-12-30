@@ -166,6 +166,22 @@ describe("headless runs", { concurrency: 4 }, () => {
     });
   });
 
+  for (const file of ["stdout.log", "report.json"]) {
+    test(`a ${file} that cannot be saved fails the run and keeps the other files`, async (t) => {
+      const artifactsDir = await mkdtemp(join(tmpdir(), "determinalism-test-"));
+      t.after(() => rm(artifactsDir, { recursive: true, force: true }));
+      const env = {
+        SCRIPTED_AGENT: "blocks-file",
+        SCRIPTED_AGENT_BLOCKED_FILE: join(artifactsDir, file),
+      };
+      const error = await runFailing(t, "blocks-file", { artifactsDir, env });
+      assert.deepEqual(codes(error), ["artifacts"]);
+      assert.ok(error.message.includes(file));
+      assert.equal(JSON.parse(readFileSync(error.result.artifacts.journal, "utf8")).length, 2);
+      assert.equal(existsSync(error.result.sandboxRoot), false);
+    });
+  }
+
   test("artifacts go to a requested empty directory", async (t) => {
     const artifactsDir = await mkdtemp(join(tmpdir(), "determinalism-test-"));
     t.after(() => rm(artifactsDir, { recursive: true, force: true }));
