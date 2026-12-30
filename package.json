@@ -3,6 +3,26 @@
   "version": "0.1.0",
   "private": true,
   "description": "Run real coding-agent CLIs against a scripted local model and verify what they did.",
+  "keywords": [
+    "testing",
+    "determinism",
+    "deterministic",
+    "coding-agent",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "mock-llm",
+    "llm-testing",
+    "cli"
+  ],
+  "homepage": "https://github.com/bvc3at/determinalism#readme",
+  "bugs": "https://github.com/bvc3at/determinalism/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bvc3at/determinalism.git"
+  },
+  "license": "MIT",
+  "author": "bvc3at",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -23,7 +43,7 @@
   "scripts": {
     "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && tsc -p tsconfig.build.json",
-    "prepack": "npm run build",
+    "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && npm run typecheck && node --test --test-force-exit \"test/**/*.test.ts\"",
     "test:offline": "npm run build && npm run typecheck && node --test --test-force-exit \"test/*.test.ts\""
