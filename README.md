@@ -31,6 +31,8 @@ Then install the tarball in your project:
 npm install --save-dev /path/to/determinalism-0.1.0.tgz
 ```
 
+The local model server is AIMock (`@copilotkit/aimock`), which npm installs as a dependency.
+
 ## Usage
 
 ```ts
