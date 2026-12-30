@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type Fixture, type FixtureResponse, type JournalEntry, LLMock } from "@copilotkit/aimock";
-import type { AgentProfile, BackgroundRule, NativeCall } from "./agents/profile.ts";
+import type { AgentProfile, BackgroundRule, NativeCall, Permissions } from "./agents/profile.ts";
 import { SetupError } from "./errors.ts";
 import type { Scenario, Step, ToolStep } from "./scenario.ts";
 import type { ModelRequest, ToolResult } from "./wire.ts";
@@ -62,8 +62,10 @@ export interface ModelOptions {
   scenario: Scenario;
   profile: AgentProfile;
   workspace: string;
-  prompt: string;
+  /** Undefined when nobody knows it yet. Then no step is served before `expectPrompt()`. */
+  prompt: string | undefined;
   apiKey: string;
+  permissions?: Permissions;
   background?: readonly BackgroundRule[];
   /** Called once per request, before the agent receives the response. */
   onEvent?: (event: ModelEvent) => void;
@@ -78,6 +80,8 @@ export interface ModelServer {
   url: string;
   /** Native tools that the scenario calls. */
   tools: string[];
+  /** Sets the user message that the first request must contain. */
+  expectPrompt(prompt: string): void;
   /** Compares the requests received so far with the scenario. Also works after stop(). */
   verify(): ModelVerification;
   /** Closes the server and its connections. Can be repeated. */
@@ -101,8 +105,11 @@ const STRAY_STATUS = 404;
 
 /** Starts a fresh model server on loopback. All of its state belongs to one run. */
 export async function startModel(options: ModelOptions): Promise<ModelServer> {
-  const { profile, prompt } = options;
-  const plan = planSteps(options.scenario, profile, options.workspace);
+  const { profile } = options;
+  let { prompt } = options;
+  /** Requests received before the prompt was known. */
+  let unprompted = 0;
+  const plan = planSteps(options);
   const outcomes = new Map<Fixture, Outcome>();
   const mock = new LLMock({ listen: false, journalBodyCapBytes: 0, journalMaxEntries: 0 });
 
@@ -173,7 +180,7 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
   // AIMock does not return its journal after it stopped.
   let entries = () => mock.getRequests();
   const verify = () =>
-    verifyJournal(plan, prompt, profile, toRecords(entries(), strays, outcomes, profile));
+    verifyJournal(plan, prompt, unprompted, profile, toRecords(entries(), strays, outcomes, profile));
   let reported = 0;
   const reportEvents = () => {
     if (!options.onEvent) return;
@@ -230,6 +237,10 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     tools: [...new Set(plan.flatMap((step) => (step.action === "reply" ? [] : [step.call.name])))],
+    expectPrompt: (sent) => {
+      unprompted = entries().length + strays.length;
+      prompt = sent;
+    },
     verify: () => {
       const verification = verify();
       if (foreignCredentials > 0) {
@@ -254,12 +265,17 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
   };
 }
 
-function planSteps(scenario: Scenario, profile: AgentProfile, workspace: string): PlannedStep[] {
+function planSteps({
+  scenario,
+  profile,
+  workspace,
+  permissions = "scenario",
+}: ModelOptions): PlannedStep[] {
   const ids = new Set<string>();
   return scenario.steps.map((step, index) => {
     if (step.type === "reply") return { action: "reply", text: step.text };
     const label = `Step ${index + 1} (${step.type})`;
-    const call = profile.toNativeCall(step, workspace);
+    const call = profile.toNativeCall(step, workspace, permissions);
     if (!call) {
       throw new SetupError(
         `${label}: ${profile.name} has no native tool for "${step.type}". ` +
@@ -286,7 +302,7 @@ function findMismatch(
   plan: readonly PlannedStep[],
   index: number,
   request: ModelRequest,
-  prompt: string,
+  prompt: string | undefined,
 ): Mismatch | undefined {
   if (request.tools.length === 0) {
     return unexpected("it offers no tools and matches no background rule");
@@ -302,6 +318,7 @@ function findMismatch(
     if (request.toolResults.length > 0) {
       return unexpected(`it returns ${describeResults(request.toolResults)} before any tool call`);
     }
+    if (prompt === undefined) return unexpected("no prompt was sent yet");
     if (!request.newUserText.includes(prompt)) {
       return unexpected("its new user message does not contain the prompt");
     }
@@ -392,7 +409,8 @@ function toRecords(
 
 function verifyJournal(
   plan: readonly PlannedStep[],
-  prompt: string,
+  latestPrompt: string | undefined,
+  unprompted: number,
   profile: AgentProfile,
   journal: JournalRecord[],
 ): ModelVerification {
@@ -401,6 +419,8 @@ function verifyJournal(
   journal.forEach(({ outcome, method, path, status, body }, position) => {
     if (outcome.kind === "step") served.add(outcome.step - 1);
     if (outcome.kind !== "rejected") return;
+    // The reason of a rejection does not change when the prompt becomes known later.
+    const prompt = position < unprompted ? undefined : latestPrompt;
     const request = position + 1;
     const describe = (message: string) => `Request ${request} was rejected: ${message}.`;
     const parsed = profile.parseRequest(body);

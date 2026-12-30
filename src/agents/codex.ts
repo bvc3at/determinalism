@@ -27,11 +27,22 @@ export const codexProfile: AgentProfile = {
     return request && withCommandStatus(request);
   },
 
-  toNativeCall(step) {
+  toNativeCall(step, _workspace, permissions) {
     switch (step.type) {
       case "shell":
-        // The longest wait Codex allows. A shorter one returns before slow commands finish.
-        return { name: "exec_command", input: { cmd: step.command, yield_time_ms: 30_000 } };
+        return {
+          name: "exec_command",
+          input: {
+            cmd: step.command,
+            // The longest wait Codex allows. A shorter one returns before slow commands finish.
+            yield_time_ms: 30_000,
+            // Codex asks when the model wants to leave the sandbox, and not for other commands.
+            ...(permissions === "ask" && {
+              sandbox_permissions: "require_escalated",
+              justification: "Scripted command",
+            }),
+          },
+        };
       case "tool":
         return { name: step.name, input: step.input };
       default:
@@ -39,7 +50,7 @@ export const codexProfile: AgentProfile = {
     }
   },
 
-  async configure({ modelUrl, apiKey, home, workspace }) {
+  async configure({ modelUrl, apiKey, home, workspace, permissions }) {
     const codexHome = join(home, ".codex");
     await mkdir(codexHome, { recursive: true });
     // JSON strings are valid TOML basic strings.
@@ -49,7 +60,7 @@ export const codexProfile: AgentProfile = {
         // Codex has no metadata for this name, so its tool set does not depend on a real model.
         'model = "determinalism"',
         'model_provider = "determinalism"',
-        'approval_policy = "never"',
+        `approval_policy = "${permissions === "ask" ? "on-request" : "never"}"`,
         'sandbox_mode = "workspace-write"',
         "check_for_update_on_startup = false",
         "[analytics]",
@@ -88,7 +99,37 @@ export const codexProfile: AgentProfile = {
       finalMessage: () => readFile(lastMessage, "utf8").catch(() => undefined),
     };
   },
+
+  terminal: {
+    promptSign: "›",
+    // The shortcuts appear earlier. The model is shown only when the session can take a prompt.
+    isReady: (lines) =>
+      findInput(lines) !== undefined && lines.some((line) => /^ *determinalism \w+ · /.test(line)),
+    findInput,
+    collapsedPaste: /\[Pasted Content \d+ chars\]/,
+    findPermission,
+    approveKey: "Enter",
+    denyKey: "Escape",
+    quitKeys: ["Ctrl+C", "Ctrl+C", "Ctrl+C"],
+  },
 };
+
+/**
+ * An open question replaces the input area. Above an input area, it is only text that quotes a question.
+ * The last question counts.
+ */
+function findPermission(screen: string): string | undefined {
+  const [open] = /^ *Would you like to\s[^?]*\?\n.*^ *› 1\. Yes(?!.*^›).*/ms.exec(screen) ?? [];
+  // An earlier line, such as one of the prompt, can start with the same words.
+  return open && (findPermission(open.slice(open.indexOf("\n") + 1)) ?? open);
+}
+
+/** Codex marks the input area and earlier prompts with the same sign. The input area is the last one. */
+function findInput(lines: readonly string[]): number | undefined {
+  if (findPermission(lines.join("\n")) !== undefined) return undefined;
+  const index = lines.findLastIndex((line) => line.startsWith("›"));
+  return index === -1 ? undefined : index;
+}
 
 /**
  * Codex reports the status of a command as text above its output. A command that it refused or could

@@ -11,6 +11,7 @@ Start with the example in the [main README](../README.md).
   protect.
 - [Compatibility](compatibility.md): tested agent versions and platforms, known limits, versioning.
 - [Troubleshooting](troubleshooting.md): what each issue code means and how to find the cause.
+- [Terminal sessions](terminal.md) covers keyboard input, screen checks and permissions.
 
 ## Develop
 

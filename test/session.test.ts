@@ -252,6 +252,21 @@ describe("sessions for an external owner", { concurrency: 4, timeout: 60_000 }, 
     }
   });
 
+  test("the permissions option of a terminal has no effect on another session", async (t) => {
+    // TypeScript accepts an unknown field when the options come from a variable.
+    const options = { model, prompt: "Go", permissions: "ask" };
+    const session = track(t, await codex.openModel(options));
+    const response = await fetch(`${session.modelUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${session.apiKey}` },
+      body: JSON.stringify(codexRequests[0]),
+    });
+    const { output } = (await response.json()) as { output: { type: string; arguments: string }[] };
+    const call = output.find(({ type }) => type === "function_call");
+    assert.match(call!.arguments, /printf PROOF/);
+    assert.ok(!("sandbox_permissions" in JSON.parse(call!.arguments)));
+  });
+
   test("changes to a returned journal do not reach the verification", async (t) => {
     const session = track(t, await codex.openModel({ model: scenario([reply("DONE")]), prompt: "Go" }));
     await fetch(`${session.modelUrl}/unknown`);

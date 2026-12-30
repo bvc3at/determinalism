@@ -1,5 +1,5 @@
 import { rm, writeFile } from "node:fs/promises";
-import type { AgentConfig, AgentProfile, BackgroundRule } from "./agents/profile.ts";
+import type { AgentConfig, AgentProfile, BackgroundRule, Permissions } from "./agents/profile.ts";
 import { createArtifacts, type SessionArtifacts, saveArtifacts } from "./artifacts.ts";
 import { SetupError } from "./errors.ts";
 import {
@@ -87,9 +87,18 @@ export interface Preparation {
   discard(error: unknown): Promise<void>;
 }
 
-export interface PreparationOptions extends OpenOptions {
+export interface PreparationOptions extends Omit<OpenOptions, "prompt"> {
+  /** Undefined when the driver learns the prompt later. It then calls `server.expectPrompt()`. */
+  prompt: string | undefined;
   withAgent: boolean;
+  permissions?: Permissions;
   onEvent?: (event: ModelEvent) => void;
+}
+
+/** Accepts any value, because plain JavaScript does not respect the types. */
+export function checkPrompt(prompt: unknown): void {
+  if (typeof prompt === "string" && prompt.trim() !== "") return;
+  throw new SetupError('"prompt" must not be empty.');
 }
 
 /** Prepares a run up to the point where somebody can start the agent. */
@@ -98,7 +107,7 @@ export async function prepareSession(
   options: PreparationOptions,
 ): Promise<Preparation> {
   const started = performance.now();
-  if (options.prompt.trim() === "") throw new SetupError('"prompt" must not be empty.');
+  const { permissions = "scenario" } = options;
   const args: unknown = options.args ?? [];
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) {
     throw new SetupError('"args" must be a list of strings.');
@@ -126,6 +135,7 @@ export async function prepareSession(
         workspace: sandbox.workspace,
         prompt: options.prompt,
         apiKey: API_KEY,
+        permissions,
         background: options.background ?? [],
         ...(options.onEvent && { onEvent: options.onEvent }),
       }),
@@ -138,6 +148,7 @@ export async function prepareSession(
         home: sandbox.home,
         workspace: sandbox.workspace,
         tools: server.tools,
+        permissions,
       }),
     );
     const env = mergeEnvironment({ ...sandbox.env, ...config.env }, options.env ?? {});

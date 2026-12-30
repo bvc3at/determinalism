@@ -35,6 +35,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./terminal": {
+      "types": "./dist/terminal.d.ts",
+      "default": "./dist/terminal.js"
     }
   },
   "bin": {
@@ -50,18 +54,27 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check && knip",
     "fmt": "biome check --write",
-    "test": "npm run build && npm run typecheck && node --test --test-force-exit \"test/**/*.test.ts\" \"examples/*.test.ts\"",
+    "test": "npm run test:offline && node --test --test-force-exit --test-concurrency=2 \"test/agents/*.test.ts\" \"examples/*.test.ts\"",
     "test:offline": "npm run build && npm run typecheck && node --test --test-force-exit \"test/*.test.ts\"",
     "test:package": "node dev/scripts/test-package.ts"
   },
   "dependencies": {
     "@copilotkit/aimock": "1.62.0"
   },
+  "peerDependencies": {
+    "@microsoft/tui-test": "^0.1.2"
+  },
+  "peerDependenciesMeta": {
+    "@microsoft/tui-test": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
     "@types/node": "^26.6.12",
     "knip": "6.59.0",
     "publint": "0.3.25",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "@microsoft/tui-test": "0.1.2"
   }
 }

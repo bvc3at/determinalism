@@ -74,6 +74,7 @@ npm install --save-dev /path/to/determinalism-0.1.0.tgz
 | [Scenarios](docs/scenarios.md) | The steps of the model and what they expect from the agent |
 | [Runs](docs/runs.md) | Headless runs, checks, errors, and saved files |
 | [External sessions](docs/external.md) | Start the agent from your own program or shell script |
+| [Terminal sessions](docs/terminal.md) | Send input, check the screen and answer permission prompts |
 | [Isolation and security](docs/isolation.md) | What a run protects, what it stores, and what it does not protect |
 | [Compatibility](docs/compatibility.md) | Tested agent versions and platforms, known limits, versioning |
 | [Troubleshooting](docs/troubleshooting.md) | What each issue code means and how to find the cause |
@@ -86,7 +87,9 @@ that you would run yourself. [More about isolation](docs/isolation.md)
 
 ## Status
 
-Use `run()` for a headless Codex or Claude Code process. If your application starts the agent, use
+Use `run()` for a headless Codex or Claude Code process. To drive a real terminal, install the optional
+[`@microsoft/tui-test` driver](docs/terminal.md) and use `openTerminal()` from `determinalism/terminal`.
+If your application starts the agent, use
 [`open()` or `determinalism with`](docs/external.md). To serve just the model, use `openModel()`.
 
 Each session handles one prompt and one turn. The API can change before 1.0.
