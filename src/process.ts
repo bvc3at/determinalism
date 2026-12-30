@@ -37,13 +37,7 @@ export interface ProcessResult {
 /** Runs a command to completion or timeout, then removes every process it left behind. */
 export async function runProcess(options: ProcessOptions): Promise<ProcessResult> {
   const started = performance.now();
-  const child = spawn(options.command, options.args, {
-    cwd: options.cwd,
-    env: options.env,
-    stdio: ["ignore", "pipe", "pipe"],
-    // A new process group, so signals reach the agent's children and not the caller.
-    detached: true,
-  });
+  const child = launch(options);
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
@@ -89,6 +83,21 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
     };
   } finally {
     if (child.pid !== undefined) leaders.delete(child.pid);
+  }
+}
+
+function launch({ command, args, cwd, env }: ProcessOptions) {
+  try {
+    return spawn(command, args, {
+      cwd,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+      // A new process group, so signals reach the agent's children and not the caller.
+      detached: true,
+    });
+  } catch (error) {
+    // For example, arguments that are too long for the system.
+    throw new SetupError(`Cannot start ${command}: ${(error as Error).message}`, { cause: error });
   }
 }
 

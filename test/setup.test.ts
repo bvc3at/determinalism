@@ -40,6 +40,8 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
     [{ prompt: "" }, /"prompt" must not be empty/],
     [{ files: { "../escape.txt": "" } }, /inside the workspace/],
     [{ model: scenario([write("a.txt", "a"), reply("DONE")]) }, /codex has no native tool for "write"/],
+    [{ files: { a: "", "a/b": "" } }, /Cannot create the sandbox: /],
+    [{ artifactsDir: notExecutable }, /Cannot create the artifact directory: /],
     // Plain objects that scenario() did not check.
     [{ model: { steps: [] } }, /needs at least one step/],
     [{ model: { steps: [shell("true")] } }, /the last step must be a reply/],

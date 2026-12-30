@@ -81,31 +81,40 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
   const model = scenario(options.model.steps);
   const binary = await resolveExecutable(options.binary ?? profile.name);
 
-  const sandbox = await createSandbox(options.files ?? {});
+  const sandbox = await prepare("create the sandbox", createSandbox(options.files ?? {}));
   let result: RunResult;
   try {
-    const server = await startModel({
-      scenario: model,
-      profile,
-      workspace: sandbox.workspace,
-      prompt: options.prompt,
-      apiKey: API_KEY,
-      background: options.background ?? [],
-    });
-    try {
-      const launch = await profile.prepare({
-        modelUrl: server.url,
-        apiKey: API_KEY,
-        home: sandbox.home,
+    const server = await prepare(
+      "start the model server",
+      startModel({
+        scenario: model,
+        profile,
         workspace: sandbox.workspace,
-        scratch: sandbox.scratch,
         prompt: options.prompt,
-        tools: server.tools,
-        extraArgs: options.args ?? [],
-      });
+        apiKey: API_KEY,
+        background: options.background ?? [],
+      }),
+    );
+    try {
+      const launch = await prepare(
+        "configure the agent",
+        profile.prepare({
+          modelUrl: server.url,
+          apiKey: API_KEY,
+          home: sandbox.home,
+          workspace: sandbox.workspace,
+          scratch: sandbox.scratch,
+          prompt: options.prompt,
+          tools: server.tools,
+          extraArgs: options.args ?? [],
+        }),
+      );
       const env = { ...sandbox.env, ...launch.env, ...options.env };
       const version = await readVersion(binary, sandbox.workspace, env);
-      const artifacts = await createArtifacts(options.artifactsDir);
+      const artifacts = await prepare(
+        "create the artifact directory",
+        createArtifacts(options.artifactsDir),
+      );
       const { survivors, ...outcome } = await runProcess({
         command: binary,
         args: launch.args,
@@ -165,6 +174,16 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
   await writeFile(result.artifacts.report, `${JSON.stringify(toReport(result), null, 2)}\n`);
   if (result.issues.length > 0) throw new RunError(describeFailure(result), result);
   return result;
+}
+
+/** Reports a failure before the launch as a SetupError. */
+async function prepare<T>(what: string, action: Promise<T>): Promise<T> {
+  try {
+    return await action;
+  } catch (error) {
+    if (error instanceof SetupError) throw error;
+    throw new SetupError(`Cannot ${what}: ${(error as Error).message}`, { cause: error });
+  }
 }
 
 type ObservedOutcome = Pick<RunResult, "exitCode" | "signal" | "timedOut" | "finalMessage">;
