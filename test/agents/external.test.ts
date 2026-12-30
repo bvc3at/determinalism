@@ -24,13 +24,32 @@ const model = scenario([
   reply("EXTERNAL-DONE"),
 ]);
 
-async function runOwner(t: TestContext, agent: string, scenarioData: Scenario, screens: string[]) {
-  const dir = await mkdtemp(join(tmpdir(), "determinalism test-"));
+/** With `lingerSeconds`, the agent needs that much longer to exit. */
+async function runOwner(
+  t: TestContext,
+  agent: string,
+  scenarioData: Scenario,
+  screens: string[],
+  lingerSeconds?: number,
+) {
+  // The space and the dollar sign check that no program on the way to the agent splits or expands its path.
+  const dir = await mkdtemp(join(tmpdir(), "determinalism $test-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "scenario.json"), JSON.stringify(scenarioData));
-  // The space in this path checks that no program on the way to the agent splits it.
   const installed = execFileSync("/bin/sh", ["-c", `command -v ${agent}`], { encoding: "utf8" }).trim();
-  symlinkSync(installed, join(dir, agent));
+  if (lingerSeconds === undefined) symlinkSync(installed, join(dir, agent));
+  else {
+    // The script finds the agent through its own name, because a path in its source would be expanded.
+    symlinkSync(installed, join(dir, `${agent}.real`));
+    // The trap keeps this shell alive when the terminal closes. The agent itself still gets the signal.
+    const script = `#!/bin/sh
+[ "$1" = --version ] && exec "$0.real" "$@"
+trap : HUP
+"$0.real" "$@"
+sleep ${lingerSeconds}
+`;
+    writeFileSync(join(dir, agent), script, { mode: 0o755 });
+  }
   const child = spawn(
     process.execPath,
     [
@@ -121,4 +140,12 @@ describe("real agents with an external owner", { concurrency: 4, timeout: 90_000
       );
     });
   }
+
+  test("a Bash script waits for a claude that exits slowly", async (t) => {
+    const screens = [agents.claude.ready, "EXTERNAL-DONE"];
+    // Longer than the 2 seconds that the library gives to the processes of an owner that is done.
+    const { code, stderr, report } = await runOwner(t, "claude", model, screens, 3);
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(report.issues, []);
+  });
 });

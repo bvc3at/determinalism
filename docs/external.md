@@ -78,8 +78,17 @@ set -eu
 : "${DETERMINALISM_WORKSPACE:?Start this script with determinalism}"
 : "${TMUX_TMPDIR:?A private tmux directory is required}"
 [ -z "${TMUX:-}" ] || exit 1
-trap 'tmux kill-server' EXIT
-tmux new-session -d -x 150 -y 45 -c "$DETERMINALISM_WORKSPACE" 'exec "$DETERMINALISM_COMMAND"'
+finish() {
+  # kill-server can return while the agent is still running. Signal the pane's process group first.
+  agent=$(tmux display-message -p -t agent '#{pane_pid}' 2>/dev/null) || true
+  if [ -n "$agent" ]; then kill -HUP -- "-$agent" || true; fi
+  deadline=$((SECONDS + 8))
+  while [ "$SECONDS" -lt "$deadline" ] && tmux has-session 2>/dev/null; do sleep 0.1; done
+  tmux kill-server 2>/dev/null || true
+}
+trap finish EXIT
+tmux -f /dev/null new-session -d -s agent -x 150 -y 45 \
+  -c "$DETERMINALISM_WORKSPACE" 'exec "$DETERMINALISM_COMMAND"'
 until tmux capture-pane -p | grep -q "for shortcuts"; do sleep 0.1; done
 tmux send-keys -l "$DETERMINALISM_PROMPT"
 until tmux capture-pane -p | grep -q "$DETERMINALISM_PROMPT"; do sleep 0.1; done
@@ -112,10 +121,12 @@ until tmux capture-pane -p | grep -q "DONE"; do sleep 0.1; done
 The library checks the model requests, their tool results and the credentials. It does not see how your
 agent ended, what was on its screen, or whether a hook ran. Check that in your program.
 
-Stop the agent and its terminal before the session ends. A process that still works in the sandbox, or a
-tmux server that still runs in the private directory, fails the session with a `cleanup` issue. The
-library names it and does not stop it. `determinalism with` stops only the process group and the child
-processes of its command. The command runs in its own session and cannot open `/dev/tty`.
+Stop the agent and its terminal before the session ends, and wait until they have exited. An agent needs
+time to exit after the signal, and more on a busy machine. The library gives the processes in the sandbox
+up to 2 seconds to exit, and then looks for a tmux server in the private directory. A process or a server
+that still runs fails the session with a `cleanup` issue. The library names it and does not stop it.
+`determinalism with` stops only the process group and the child processes of its command. The command runs
+in its own session and cannot open `/dev/tty`.
 
 The session saves the [common artifacts](runs.md#saved-files) and live events in `events.jsonl`.
 The external owner handles the agent's stdout and stderr. Keep the saved files for diagnosis or remove

@@ -11,7 +11,15 @@ if [ -n "${TMUX:-}" ]; then echo "TMUX must not be set" >&2; exit 1; fi
 terminal() { tmux -f /dev/null "$@"; }
 finish() {
   terminal capture-pane -p -t agent > "$DETERMINALISM_ARTIFACTS/screen.txt" || true
-  terminal kill-server || true
+  # kill-server does not wait for the agent, which exits slowly on a busy machine. So the agent gets
+  # the signal of a closed terminal first. tmux ends when the agent has exited.
+  agent=$(terminal display-message -p -t agent '#{pane_pid}') || true
+  if [ -n "$agent" ]; then kill -HUP -- "-$agent" || true; fi
+  # After a time limit, `determinalism with` stops this script 10 seconds after the first signal.
+  deadline=$((SECONDS + 8))
+  while [ "$SECONDS" -lt "$deadline" ] && terminal has-session 2>/dev/null; do sleep 0.1; done
+  # Only an agent that ignored the signal is left now. The library reports it if it still runs.
+  terminal kill-server 2>/dev/null || true
 }
 trap finish EXIT
 

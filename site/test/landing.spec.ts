@@ -74,7 +74,7 @@ test("without JavaScript, all scenes and examples are visible", async ({ browser
     "New moon",
     "await terminal.deny();",
     "listCommands",
-    "tmux new-session",
+    "new-session -d",
   ]) {
     await expect(page.getByText(text).first()).toBeVisible();
   }
