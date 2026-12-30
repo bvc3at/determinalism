@@ -322,14 +322,23 @@ test("the journal keeps the order of requests to unknown and known paths", async
   ]);
 });
 
-test("a credential other than the dummy key is reported without its value", async (t) => {
-  const model = await start(t, codexProfile, scenario([reply("DONE")]));
-  await model.send(codexRequest(user(PROMPT)), "/v1/responses", {
-    authorization: "Bearer real-secret",
+const foreignCredentials: [AgentProfile, unknown, Record<string, string>][] = [
+  [codexProfile, codexRequest(user(PROMPT)), { authorization: "Bearer real-secret" }],
+  // The helper also sends the dummy key as a bearer token, which must not hide this header.
+  [
+    claudeProfile,
+    claudeRequest(claudeUser({ type: "text", text: PROMPT })),
+    { "x-api-key": "real-secret" },
+  ],
+];
+for (const [profile, request, headers] of foreignCredentials) {
+  test(`a foreign credential in ${Object.keys(headers)[0]} is reported without its value`, async (t) => {
+    const model = await start(t, profile, scenario([reply("DONE")]));
+    await model.send(request, profile.endpoint, headers);
+    assert.deepEqual(model.codes(), ["credentials"]);
+    assert.doesNotMatch(JSON.stringify(model.verify()), /real-secret/);
   });
-  assert.deepEqual(model.codes(), ["credentials"]);
-  assert.doesNotMatch(JSON.stringify(model.verify()), /real-secret/);
-});
+}
 
 const titles: [AgentProfile, Item][] = [
   [
