@@ -1,5 +1,6 @@
 /** A tool result sent back by the agent. */
 export interface ToolResult {
+  /** Empty when the agent sent no valid call ID. */
   callId: string;
   output: string;
   /** Undefined when the agent does not say whether the call failed. */
@@ -42,7 +43,7 @@ export function parseResponsesRequest(body: unknown): ModelRequest | undefined {
     toolResults: recent
       .filter((item) => String(item.type).endsWith("_output"))
       .map((item) => ({
-        callId: String(item.call_id),
+        callId: callIdOf(item.call_id),
         output: textOf(item.output),
         isError: undefined,
       })),
@@ -68,11 +69,16 @@ export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
       .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
       .filter((block): block is Json => isObject(block) && block.type === "tool_result")
       .map((block) => ({
-        callId: String(block.tool_use_id),
+        callId: callIdOf(block.tool_use_id),
         output: textOf(block.content),
         isError: block.is_error === true,
       })),
   };
+}
+
+/** An ID that is not a string becomes "", which no scripted call ID equals. */
+function callIdOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
 }
 
 function toolNames(tools: unknown): string[] {

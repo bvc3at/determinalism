@@ -136,6 +136,35 @@ for (const [profile, first, last] of exchanges) {
   });
 }
 
+const invalidIds: [string, string, unknown][] = [
+  ["a missing call ID", "undefined", undefined],
+  ["a numeric call ID", "123", 123],
+];
+for (const [name, id, sentId] of invalidIds) {
+  const steps = scenario([shell("printf OK", { id, expect: "OK" }), reply("DONE")]);
+
+  test(`codex: ${name} does not match the scripted ID "${id}"`, async (t) => {
+    const model = await start(t, codexProfile, steps);
+    await model.send(codexRequest(user(PROMPT)));
+    const result = { ...output(id, "OK"), call_id: sentId };
+    const response = await model.send(codexRequest(user(PROMPT), call(id), result));
+    assert.equal(response.status, 400);
+    assert.doesNotMatch(response.text, /DONE/);
+    assert.deepEqual(model.codes(), ["wrong-call-id", "missing-step"]);
+  });
+
+  test(`claude: ${name} does not match the scripted ID "${id}"`, async (t) => {
+    const model = await start(t, claudeProfile, steps);
+    const prompt = claudeUser({ type: "text", text: PROMPT });
+    await model.send(claudeRequest(prompt));
+    const result = claudeUser({ ...claudeOutput(id, "OK"), tool_use_id: sentId });
+    const response = await model.send(claudeRequest(prompt, claudeCall(id), result));
+    assert.equal(response.status, 413);
+    assert.doesNotMatch(response.text, /DONE/);
+    assert.deepEqual(model.codes(), ["wrong-call-id", "missing-step"]);
+  });
+}
+
 test("the result of a later call does not complete the current call", async (t) => {
   const steps = scenario([
     shell("printf A", { id: "call_a" }),
