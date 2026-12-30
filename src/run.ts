@@ -115,7 +115,7 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         "create the artifact directory",
         createArtifacts(options.artifactsDir),
       );
-      const { survivors, ...outcome } = await runProcess({
+      const { survivors, cleanupError, ...outcome } = await runProcess({
         command: binary,
         args: launch.args,
         cwd: sandbox.workspace,
@@ -139,6 +139,12 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         issues.push({
           code: "cleanup",
           message: `Could not stop the processes ${survivors.join(", ")}.`,
+        });
+      }
+      if (cleanupError !== undefined) {
+        issues.push({
+          code: "cleanup",
+          message: `Could not check for leftover processes: ${cleanupError}`,
         });
       }
       const errors = await saveArtifacts(artifacts, {

@@ -8,10 +8,12 @@ import { SetupError } from "./errors.ts";
 
 const run = promisify(execFile);
 
-/** Time between SIGTERM and SIGKILL. */
+/** Time between SIGTERM and SIGKILL, and time to wait for the exit after SIGKILL. */
 const TERMINATE_GRACE_MS = 2_000;
 /** Time to wait for output pipes after the agent and its children are gone. */
 const DRAIN_MS = 2_000;
+/** Time limit for the system tools that list processes. */
+const LIST_TIMEOUT_MS = 5_000;
 
 export interface ProcessOptions {
   command: string;
@@ -32,6 +34,8 @@ export interface ProcessResult {
   durationMs: number;
   /** Processes of this run that survived SIGKILL. Normally empty. */
   survivors: number[];
+  /** Why the processes of this run could not be listed. Some of them may still be alive. */
+  cleanupError: string | undefined;
 }
 
 /** Runs a command to completion or timeout, then removes every process it left behind. */
@@ -54,20 +58,35 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
 
   try {
     let timedOut = false;
+    let survivors: number[] = [];
+    let cleanupError: string | undefined;
     const tracked = new Map<number, ProcessInfo>();
     if (!(await settlesWithin(exited, options.timeoutMs))) {
       timedOut = true;
       // Agents run commands in separate sessions. Record them before their parent disappears.
-      for (const info of await findOwned(child.pid!, options.sandboxRoot, tracked)) {
-        tracked.set(info.pid, info);
+      try {
+        for (const info of await findOwned(child.pid!, options.sandboxRoot, tracked)) {
+          tracked.set(info.pid, info);
+        }
+      } catch (error) {
+        // The agent must be stopped even when its processes cannot be listed.
+        cleanupError = (error as Error).message;
       }
       signalGroup(child.pid, "SIGTERM");
       for (const { pid } of tracked.values()) signal(pid, "SIGTERM");
-      if (!(await settlesWithin(exited, TERMINATE_GRACE_MS))) signalGroup(child.pid, "SIGKILL");
-      await exited;
+      if (!(await settlesWithin(exited, TERMINATE_GRACE_MS))) {
+        signalGroup(child.pid, "SIGKILL");
+        await settlesWithin(exited, TERMINATE_GRACE_MS);
+      }
     }
     const durationMs = Math.round(performance.now() - started);
-    const survivors = await killOwned(child.pid!, options.sandboxRoot, tracked);
+    try {
+      survivors = await killOwned(child.pid!, options.sandboxRoot, tracked);
+    } catch (error) {
+      cleanupError = (error as Error).message;
+      signalGroup(child.pid, "SIGKILL");
+      for (const { pid } of tracked.values()) signal(pid, "SIGKILL");
+    }
     if (!(await settlesWithin(closed, DRAIN_MS))) {
       child.stdout.destroy();
       child.stderr.destroy();
@@ -80,6 +99,7 @@ export async function runProcess(options: ProcessOptions): Promise<ProcessResult
       stderr,
       durationMs,
       survivors,
+      cleanupError,
     };
   } finally {
     if (child.pid !== undefined) leaders.delete(child.pid);
@@ -230,7 +250,7 @@ async function listFromProc(): Promise<LiveProcess[]> {
 }
 
 async function listWithTools(): Promise<LiveProcess[]> {
-  const options = { maxBuffer: 1 << 24 };
+  const options = { maxBuffer: 1 << 24, timeout: LIST_TIMEOUT_MS, killSignal: "SIGKILL" } as const;
   const user = String(process.getuid!());
   const [ps, lsof] = await Promise.all([
     run("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat="], options),
