@@ -209,7 +209,9 @@ async function findOwned(
   const processes = await listProcesses();
   const isInSandbox = ({ cwd }: LiveProcess) =>
     cwd !== undefined && (cwd === sandboxRoot || cwd.startsWith(sandboxRoot + sep));
-  const owned = new Set<number>([leader]);
+  // A live leader is found through its group, which has the same ID. The ID alone proves nothing,
+  // because the system can reuse it after the exit.
+  const owned = new Set<number>();
   for (const info of processes) {
     const known = tracked.get(info.pid);
     // The group must match too, in case the system reused the process ID.
