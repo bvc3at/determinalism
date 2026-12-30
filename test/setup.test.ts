@@ -3,18 +3,18 @@ import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  type Agent,
   claude,
   codex,
+  type RunOptions,
   reply,
-  scenario,
   SetupError,
+  scenario,
   shell,
   write,
-  type Agent,
-  type RunOptions,
 } from "determinalism";
 
 const binary = fileURLToPath(new URL("support/scripted-agent.mjs", import.meta.url));
@@ -39,7 +39,10 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
   await writeFile(notExecutable, "");
 
   const cases: [Partial<RunOptions>, RegExp, Agent?][] = [
-    [{ binary: "determinalism-no-such-agent" }, /Cannot find the executable "determinalism-no-such-agent"/],
+    [
+      { binary: "determinalism-no-such-agent" },
+      /Cannot find the executable "determinalism-no-such-agent"/,
+    ],
     [{ binary: notExecutable }, /Cannot find the executable/],
     [{ timeoutMs: 0 }, /"timeoutMs" must be an integer/],
     [{ timeoutMs: Number.POSITIVE_INFINITY }, /"timeoutMs" must be an integer/],
@@ -51,7 +54,11 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
     // Variables that isolate the run. Other names stay allowed.
     [{ env: { HOME: temporary, TZ: "UTC", CUSTOM: "1" } }, /"env" cannot replace HOME\. /],
     [{ env: { CODEX_HOME: temporary, https_proxy: "" } }, /cannot replace CODEX_HOME, https_proxy\. /],
-    [{ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9" } }, /cannot replace ANTHROPIC_BASE_URL\. /, claude],
+    [
+      { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9" } },
+      /cannot replace ANTHROPIC_BASE_URL\. /,
+      claude,
+    ],
     // Plain objects that scenario() did not check.
     [{ model: { steps: [] } }, /needs at least one step/],
     [{ model: { steps: [shell("true")] } }, /the last step must be a reply/],

@@ -63,9 +63,7 @@ export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
     tools: toolNames(body.tools),
     text: joinText([
       body.system,
-      ...messages
-        .filter((message) => message.role !== "assistant")
-        .map((message) => message.content),
+      ...messages.filter((message) => message.role !== "assistant").map((message) => message.content),
     ]),
     newUserText: joinText(recentUser.map((message) => message.content)),
     toolResults: recentUser
@@ -91,7 +89,10 @@ function toolNames(tools: unknown): string[] {
 }
 
 function joinText(contents: unknown[]): string {
-  return contents.map(textOf).filter((text) => text !== "").join("\n");
+  return contents
+    .map(textOf)
+    .filter((text) => text !== "")
+    .join("\n");
 }
 
 /** Text of a string or of a list of text blocks. Other blocks, such as images, are ignored. */

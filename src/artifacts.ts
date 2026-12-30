@@ -57,10 +57,7 @@ export interface ArtifactSources {
 }
 
 /** Saves everything it can. Returns the errors, so one bad file does not hide the others. */
-export async function saveArtifacts(
-  artifacts: Artifacts,
-  sources: ArtifactSources,
-): Promise<Error[]> {
+export async function saveArtifacts(artifacts: Artifacts, sources: ArtifactSources): Promise<Error[]> {
   const transcripts = join(artifacts.dir, "transcripts");
   const results = await Promise.allSettled([
     writeFile(artifacts.journal, `${JSON.stringify(sources.journal, null, 2)}\n`),

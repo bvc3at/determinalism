@@ -4,17 +4,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, test, type TestContext } from "node:test";
+import { describe, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   codex,
-  reply,
   RunError,
-  scenario,
-  SetupError,
-  shell,
   type RunOptions,
   type RunResult,
+  reply,
+  SetupError,
+  scenario,
+  shell,
 } from "determinalism";
 
 const binary = fileURLToPath(new URL("support/scripted-agent.mjs", import.meta.url));
@@ -92,7 +92,10 @@ describe("headless runs", { concurrency: 4 }, () => {
     assert.equal(environment.no_proxy, "127.0.0.1,localhost");
     const allowed =
       /^(PATH|HOME|TMPDIR|XDG_\w+|SHELL|LANG|TZ|NO_COLOR|GIT_CONFIG_\w+|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|CODEX_HOME|DETERMINALISM_API_KEY|SCRIPTED_AGENT|__CF_USER_TEXT_ENCODING)$/;
-    assert.deepEqual(Object.keys(environment).filter((name) => !allowed.test(name)), []);
+    assert.deepEqual(
+      Object.keys(environment).filter((name) => !allowed.test(name)),
+      [],
+    );
   });
 
   test("the caller can replace defaults that do not isolate the run", async (t) => {
@@ -117,12 +120,16 @@ describe("headless runs", { concurrency: 4 }, () => {
       assert.deepEqual(codes(error), expected);
       const { result } = error;
       assert.equal(existsSync(result.sandboxRoot), false);
-      for (const { code, message } of result.issues) assert.ok(error.message.includes(`[${code}] ${message}`));
+      for (const { code, message } of result.issues)
+        assert.ok(error.message.includes(`[${code}] ${message}`));
       assert.ok(error.message.includes(result.artifacts.dir));
       const report = JSON.parse(readFileSync(result.artifacts.report, "utf8"));
       assert.equal(report.ok, false);
       assert.deepEqual(report.issues, result.issues);
-      assert.match(readFileSync(result.artifacts.transcripts[0]!, "utf8"), new RegExp(`"mode":"${mode}"`));
+      assert.match(
+        readFileSync(result.artifacts.transcripts[0]!, "utf8"),
+        new RegExp(`"mode":"${mode}"`),
+      );
     });
   }
 
@@ -141,7 +148,9 @@ describe("headless runs", { concurrency: 4 }, () => {
   });
 
   // Without its own limit, a broken timeout would block the whole suite.
-  test("a hanging agent is stopped together with its detached command", { timeout: 30_000 }, async (t) => {
+  test("a hanging agent is stopped together with its detached command", {
+    timeout: 30_000,
+  }, async (t) => {
     const started = performance.now();
     // Long enough for the agent to start and to ignore SIGTERM, also on a busy machine.
     const error = await runFailing(t, "hang", { timeoutMs: 5_000 });
@@ -179,7 +188,10 @@ describe("headless runs", { concurrency: 4 }, () => {
     assert.equal(new Set(results.map(({ sandboxRoot }) => sandboxRoot)).size, modes.length);
     assert.equal(new Set(results.map(({ artifacts }) => artifacts.dir)).size, modes.length);
     results.forEach(({ artifacts }, index) => {
-      assert.match(readFileSync(artifacts.transcripts[0]!, "utf8"), new RegExp(`"mode":"${modes[index]}"`));
+      assert.match(
+        readFileSync(artifacts.transcripts[0]!, "utf8"),
+        new RegExp(`"mode":"${modes[index]}"`),
+      );
     });
   });
 

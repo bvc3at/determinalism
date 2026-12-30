@@ -4,8 +4,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, test, type TestContext } from "node:test";
-import { claude, codex, reply, RunError, scenario, shell, type RunResult } from "determinalism";
+import { describe, type TestContext, test } from "node:test";
+import { claude, codex, RunError, type RunResult, reply, scenario, shell } from "determinalism";
 
 const agents = { codex, claude };
 
@@ -51,7 +51,9 @@ describe("real agents", { concurrency: 2 }, () => {
       assert.equal(readFileSync(join(artifacts.workspace, "output.txt"), "utf8"), `PROOF-${index}`);
       assert.equal(artifacts.transcripts.length, 1);
       const transcript = readFileSync(artifacts.transcripts[0]!, "utf8");
-      const seen = runs.map((_, other) => other).filter((other) => transcript.includes(`PROOF-${other}`));
+      const seen = runs
+        .map((_, other) => other)
+        .filter((other) => transcript.includes(`PROOF-${other}`));
       assert.deepEqual(seen, [index]);
     });
   });
@@ -94,7 +96,10 @@ describe("real agents", { concurrency: 2 }, () => {
         result.issues.map(({ code }) => code),
         ["timeout", "missing-step"],
       );
-      assert.deepEqual(result.journal.map(({ outcome }) => outcome.kind), ["step"]);
+      assert.deepEqual(
+        result.journal.map(({ outcome }) => outcome.kind),
+        ["step"],
+      );
       // Otherwise the command may never have run, and its absence below would prove nothing.
       assert.ok(started);
       const processes = execFileSync("ps", ["-axo", "command="], { encoding: "utf8" });

@@ -103,9 +103,7 @@ export function scenario(steps: readonly Step[]): Scenario {
 
 function validateToolStep(step: ToolStep, label: string): void {
   if (step.id !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(step.id)) {
-    throw new SetupError(
-      `${label}: call ID "${step.id}" must be 1 to 64 letters, digits, "_" or "-".`,
-    );
+    throw new SetupError(`${label}: call ID "${step.id}" must be 1 to 64 letters, digits, "_" or "-".`);
   }
   if (step.expect === "") {
     throw new SetupError(`${label}: "expect" must not be empty, because it would match any result.`);
