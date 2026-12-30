@@ -61,7 +61,7 @@ or the agent. One scenario can drive several agents and parallel runs.
 | `shell(command)` | `exec_command` | `Bash` |
 | `read(path)` | not available | `Read` |
 | `write(path, content)` | not available | `Write` |
-| `tool(name, input)` | any native tool | any native tool |
+| `tool(name, input)` | any top-level function tool | any native tool |
 | `reply(text)` | final message | final message |
 
 Paths are relative to the workspace. A step without a native tool fails before the agent starts. The
@@ -153,6 +153,8 @@ looks like a supported one. No test contacts a live model or reads your credenti
 - The prompt must reach the model unchanged, so prompts that the agent expands, such as slash commands,
   fail.
 - A Codex `shell` step must finish within 30 seconds, the longest that Codex waits for a command.
+- For Codex, `tool()` cannot call tools inside a namespace, such as `spawn_agent`, or custom tools with
+  free-form input.
 - Neither tested CLI sends background requests in headless mode. The rules for title requests are tested
   with synthetic requests only.
 - A process that leaves its session, its parent, and the sandbox directory is not found by the cleanup.
