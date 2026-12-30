@@ -102,7 +102,8 @@ tools can match only a background rule and never a scenario step.
 - Known background requests, such as title generation, may appear or not. They must offer no tools,
   and they never consume a step.
 - All steps were served, the agent exited with code 0 in time, and it reported the scripted reply.
-- The agent sent no credential other than the dummy key.
+- No request to the model server carried an `x-api-key` or `Authorization` value other than the dummy
+  key.
 
 ### Failures and artifacts
 
