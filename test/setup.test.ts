@@ -5,7 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { codex, reply, scenario, SetupError, shell, write, type RunOptions } from "determinalism";
+import {
+  claude,
+  codex,
+  reply,
+  scenario,
+  SetupError,
+  shell,
+  write,
+  type Agent,
+  type RunOptions,
+} from "determinalism";
 
 const binary = fileURLToPath(new URL("support/scripted-agent.mjs", import.meta.url));
 
@@ -22,7 +32,7 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
     await rm(temporary, { recursive: true, force: true });
   });
 
-  const cases: [Partial<RunOptions>, RegExp][] = [
+  const cases: [Partial<RunOptions>, RegExp, Agent?][] = [
     [{ binary: "determinalism-no-such-agent" }, /Cannot find the executable "determinalism-no-such-agent"/],
     [{ binary: notExecutable }, /Cannot find the executable/],
     [{ timeoutMs: 0 }, /"timeoutMs" must be an integer/],
@@ -30,10 +40,19 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
     [{ prompt: "" }, /"prompt" must not be empty/],
     [{ files: { "../escape.txt": "" } }, /inside the workspace/],
     [{ model: scenario([write("a.txt", "a"), reply("DONE")]) }, /codex has no native tool for "write"/],
+    // Plain objects that scenario() did not check.
+    [{ model: { steps: [] } }, /needs at least one step/],
+    [{ model: { steps: [shell("true")] } }, /the last step must be a reply/],
+    [{ model: { steps: [reply("DONE"), shell("true")] } }, /it must be the last step/],
+    [
+      { model: { steps: [write("../../outside", ""), reply("DONE")] } },
+      /must be a relative path inside the workspace/,
+      claude,
+    ],
   ];
-  for (const [extra, message] of cases) {
+  for (const [extra, message, agent = codex] of cases) {
     await assert.rejects(
-      codex.run({ model, prompt: "Go", binary, ...extra }),
+      agent.run({ model, prompt: "Go", binary, ...extra }),
       (error) => error instanceof SetupError && message.test(error.message),
     );
   }

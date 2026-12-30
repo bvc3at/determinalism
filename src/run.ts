@@ -5,7 +5,7 @@ import { SetupError } from "./errors.ts";
 import { startModel, type Issue, type JournalRecord } from "./model.ts";
 import { readVersion, resolveExecutable, runProcess } from "./process.ts";
 import { createSandbox } from "./sandbox.ts";
-import type { Scenario } from "./scenario.ts";
+import { scenario, type Scenario } from "./scenario.ts";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 /** Largest delay that Node.js timers support. */
@@ -77,13 +77,15 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
     throw new SetupError(`"timeoutMs" must be an integer from 1 to ${MAX_TIMEOUT_MS}.`);
   }
   if (options.prompt.trim() === "") throw new SetupError('"prompt" must not be empty.');
+  // `Scenario` is plain data, so the caller may have built it without scenario().
+  const model = scenario(options.model.steps);
   const binary = await resolveExecutable(options.binary ?? profile.name);
 
   const sandbox = await createSandbox(options.files ?? {});
   let result: RunResult;
   try {
-    const model = await startModel({
-      scenario: options.model,
+    const server = await startModel({
+      scenario: model,
       profile,
       workspace: sandbox.workspace,
       prompt: options.prompt,
@@ -92,13 +94,13 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
     });
     try {
       const launch = await profile.prepare({
-        modelUrl: model.url,
+        modelUrl: server.url,
         apiKey: API_KEY,
         home: sandbox.home,
         workspace: sandbox.workspace,
         scratch: sandbox.scratch,
         prompt: options.prompt,
-        tools: model.tools,
+        tools: server.tools,
         extraArgs: options.args ?? [],
       });
       const env = { ...sandbox.env, ...launch.env, ...options.env };
@@ -112,12 +114,12 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         timeoutMs,
         sandboxRoot: sandbox.root,
       });
-      const { journal, issues: modelIssues } = model.verify();
+      const { journal, issues: modelIssues } = server.verify();
       const finalMessage = await launch.finalMessage(outcome.stdout);
       // Missing steps are usually a consequence of the other issues, so they come last.
       const issues = [
         ...modelIssues.filter(({ code }) => code !== "missing-step"),
-        ...checkOutcome(options.model, journal, { ...outcome, finalMessage }, timeoutMs),
+        ...checkOutcome(model, journal, { ...outcome, finalMessage }, timeoutMs),
         ...modelIssues.filter(({ code }) => code === "missing-step"),
       ];
       if (survivors.length > 0) {
@@ -147,7 +149,7 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         sandboxRoot: sandbox.root,
       };
     } finally {
-      await model.stop();
+      await server.stop();
     }
   } catch (error) {
     await sandbox.remove();
