@@ -1,7 +1,6 @@
 {
   "name": "determinalism",
   "version": "0.1.0",
-  "private": true,
   "description": "Run real coding-agent CLIs against a scripted local model and verify what they did.",
   "keywords": [
     "testing",
