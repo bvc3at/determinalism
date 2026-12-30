@@ -69,21 +69,30 @@ export async function saveArtifacts(
     copyTree(sources.workspace, artifacts.workspace),
     copyTree(sources.transcripts, transcripts),
   ]);
-  const files = await readdir(transcripts, { recursive: true, withFileTypes: true }).catch(() => []);
-  artifacts.transcripts = files
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-    .map((entry) => join(entry.parentPath, entry.name))
-    .sort();
-  return results.flatMap((result) => (result.status === "rejected" ? [result.reason as Error] : []));
+  const errors = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason as Error] : [],
+  );
+  try {
+    const files = await readdir(transcripts, { recursive: true, withFileTypes: true });
+    artifacts.transcripts = files
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+      .map((entry) => join(entry.parentPath, entry.name))
+      .sort();
+  } catch (error) {
+    // An agent that stops early writes no transcripts.
+    if (!isMissing(error)) errors.push(error as Error);
+  }
+  return errors;
 }
 
 /** Copies files, directories and symbolic links. Skips sockets and pipes, which have no content. */
 async function copyTree(source: string, destination: string): Promise<void> {
-  const exists = await lstat(source).then(
-    () => true,
-    () => false,
-  );
-  if (!exists) return;
+  try {
+    await lstat(source);
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
   await cp(source, destination, {
     recursive: true,
     verbatimSymlinks: true,
@@ -92,4 +101,8 @@ async function copyTree(source: string, destination: string): Promise<void> {
       return info.isFile() || info.isDirectory() || info.isSymbolicLink();
     },
   });
+}
+
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
