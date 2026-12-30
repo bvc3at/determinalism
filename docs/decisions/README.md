@@ -6,4 +6,5 @@ the decision, and the consequences. To change a decision, add a new page and mar
 1. [Run the real CLI and script only the model](0001-real-cli-scripted-model.md)
 2. [Put our own server in front of AIMock](0002-loopback-server-in-front-of-aimock.md)
 3. [Serve each step once, in order, and reject everything else](0003-strict-serving.md)
-4. [Isolate with the environment, not with the operating system](0004-environment-isolation.md)
+4. [Give each run its own environment](0004-environment-isolation.md)
+5. [Separate model behavior from agent interaction](0005-model-and-interaction.md)

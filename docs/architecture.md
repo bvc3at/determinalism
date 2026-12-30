@@ -38,7 +38,9 @@ so one problem does not hide the others.
 
 ## Rules
 
-- `src/scenario.ts` knows no agent, no process, and no protocol. This lets one scenario drive every agent.
+- `src/scenario.ts` describes model behavior. It stays [independent of how the test drives the
+  agent](decisions/0005-model-and-interaction.md). A scenario works with any profile that supports
+  its [required steps](scenarios.md#steps).
 - Only `src/agents/` contains facts about one CLI, such as flags, file locations, and tool names.
 - Only `src/wire.ts` reads request bodies. Other modules use `ModelRequest`.
 - Only `src/model.ts` uses AIMock. See [decision 2](decisions/0002-loopback-server-in-front-of-aimock.md).
