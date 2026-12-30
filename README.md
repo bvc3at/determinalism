@@ -1,4 +1,10 @@
-# Determinalism
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/determinalism-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/determinalism-light.svg">
+    <img alt="Determinalism" src="./docs/assets/determinalism-light.svg" width="600">
+  </picture>
+</p>
 
 [![CI](https://github.com/bvc3at/determinalism/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bvc3at/determinalism/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -69,12 +75,17 @@ npm install --save-dev /path/to/determinalism-0.1.0.tgz
 
 ## Documentation
 
+Read it on the [website](https://bvc3at.github.io/determinalism/) or here.
+
 | Page | Content |
 | --- | --- |
+| [Getting started](docs/getting-started.md) | Write a test, break it, and look at the saved files |
 | [Scenarios](docs/scenarios.md) | The steps of the model and what they expect from the agent |
 | [Runs](docs/runs.md) | Headless runs, checks, errors, and saved files |
 | [External sessions](docs/external.md) | Start the agent from your own program or shell script |
 | [Terminal sessions](docs/terminal.md) | Send input, check the screen and answer permission prompts |
+| [Command line](docs/cli.md) | Options, variables and exit codes of `determinalism with` |
+| [Continuous integration](docs/ci.md) | Pinned agents and a workflow for GitHub Actions |
 | [Isolation and security](docs/isolation.md) | What a run protects, what it stores, and what it does not protect |
 | [Compatibility](docs/compatibility.md) | Tested agent versions and platforms, known limits, versioning |
 | [Troubleshooting](docs/troubleshooting.md) | What each issue code means and how to find the cause |

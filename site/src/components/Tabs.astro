@@ -1,0 +1,57 @@
+---
+interface Props {
+  label: string;
+  tabs: { id: string; title: string }[];
+}
+const { label, tabs } = Astro.props;
+---
+
+<tab-set>
+  <div class="tabs" role="tablist" aria-label={label} hidden>
+    {
+      tabs.map(({ id, title }) => (
+        <button type="button" role="tab" id={`tab-${id}`} aria-controls={`panel-${id}`}>
+          {title}
+        </button>
+      ))
+    }
+  </div>
+  <slot />
+</tab-set>
+
+<script>
+  /** Without JavaScript, the tabs stay hidden and all panels are visible. */
+  class TabSet extends HTMLElement {
+    connectedCallback() {
+      const list = this.querySelector<HTMLElement>("[role=tablist]")!;
+      const tabs = [...list.querySelectorAll<HTMLElement>("[role=tab]")];
+      const select = (chosen: HTMLElement) => {
+        for (const tab of tabs) {
+          const active = tab === chosen;
+          tab.setAttribute("aria-selected", String(active));
+          tab.tabIndex = active ? 0 : -1;
+          const panel = document.getElementById(tab.getAttribute("aria-controls")!)!;
+          panel.hidden = !active;
+          if (active) panel.dispatchEvent(new Event("show"));
+        }
+      };
+      for (const tab of tabs) {
+        const panel = document.getElementById(tab.getAttribute("aria-controls")!)!;
+        panel.setAttribute("role", "tabpanel");
+        panel.setAttribute("aria-labelledby", tab.id);
+        tab.addEventListener("click", () => select(tab));
+      }
+      list.addEventListener("keydown", ({ key }) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[key];
+        if (step === undefined) return;
+        const current = tabs.indexOf(document.activeElement as HTMLElement);
+        const next = tabs[(current + step + tabs.length) % tabs.length]!;
+        next.focus();
+        select(next);
+      });
+      list.hidden = false;
+      select(tabs[0]!);
+    }
+  }
+  customElements.define("tab-set", TabSet);
+</script>

@@ -1,0 +1,153 @@
+{
+  "pass": {
+    "permissions": "scenario",
+    "steps": [
+      {
+        "type": "shell",
+        "command": "echo 'Full moon' > moon.md"
+      },
+      {
+        "type": "shell",
+        "command": "cat moon.md",
+        "expect": "Full moon"
+      },
+      {
+        "type": "reply",
+        "text": "The moon is on file."
+      }
+    ],
+    "test": [["send", "Note the phase of the moon"], ["expect", "The moon is on file."]],
+    "recordings": {
+      "claude": {
+        "name": "Claude Code",
+        "version": "2.1.358 (Claude Code)",
+        "issues": [],
+        "screen": "\n ▐▛███▛█   Claude Code v2.1.358\n▝▜██████▀  Opus 5.6 · API Usage Billing\n ▝▝   ▝▝   ~/dev/determinalism\n\n\n❯ Note the phase of the moon\n\n  Read 1 file, ran 1 shell command\n\n⏺ The moon is on file.\n\n✻ Churned for 0s · done 2:21 PM\n\n\n                                                                            ◐ medium · /effort\n────────────────────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────────────────────\n  ⏸ manual mode on · ? for shortcuts · ← for agents"
+      },
+      "codex": {
+        "name": "Codex",
+        "version": "codex-cli 0.180.0",
+        "issues": [],
+        "screen": "\n  >_ OpenAI Codex (v0.180.0)\n     ~/dev/determinalism\n\n\n› Note the phase of the moon\n\n\n▸ Worked for <1s • 14:21\n\n• The moon is on file.\n\n\n\n\n\n› Ask Codex to do anything\n\n  determinalism default · ~/dev/determinalism · Scripted session\n  ← for agents · ? for shortcuts                                       ⚠ 1 warning · f2 to view"
+      }
+    }
+  },
+  "wrong": {
+    "permissions": "scenario",
+    "steps": [
+      {
+        "type": "shell",
+        "command": "echo 'Full moon' > moon.md"
+      },
+      {
+        "type": "shell",
+        "command": "cat moon.md",
+        "expect": "New moon"
+      },
+      {
+        "type": "reply",
+        "text": "The moon is on file."
+      }
+    ],
+    "test": [["send", "Note the phase of the moon"], ["expect", "The moon is on file."]],
+    "recordings": {
+      "claude": {
+        "name": "Claude Code",
+        "version": "2.1.358 (Claude Code)",
+        "issues": [
+          {
+            "code": "unexpected-result",
+            "message": "Request 4 was rejected: the result of \"toolu_det_2\" does not contain \"New moon\". Output: \"Full moon\" (waiting for step 3).",
+            "request": 4,
+            "step": 3
+          },
+          {
+            "code": "duplicate-step",
+            "message": "Request 5 was rejected: step 2 was already served.",
+            "request": 5,
+            "step": 2
+          },
+          {
+            "code": "missing-step",
+            "message": "Step 3 (reply) was never served.",
+            "step": 3
+          }
+        ],
+        "screen": "\n ▐▛███▛█   Claude Code v2.1.358\n▝▜██████▀  Opus 5.6 · API Usage Billing\n ▝▝   ▝▝   ~/dev/determinalism\n\n\n❯ Note the phase of the moon\n\n  Read 1 file, ran 1 shell command\n\n∷ Request too large (max 32MB). Accumulated images and attachments in the conversation\n  pushed the request over the limit. Run /compact, or go back and remove attachments ·\n  esc twice to go back\n\n\n                                                                            ◐ medium · /effort\n────────────────────────────────────────────────────────────────────────────────────────────────\n❯ Run /rewind to go back\n────────────────────────────────────────────────────────────────────────────────────────────────\n  ⏸ manual mode on · ? for shortcuts · ← for agents"
+      },
+      "codex": {
+        "name": "Codex",
+        "version": "codex-cli 0.180.0",
+        "issues": [
+          {
+            "code": "unexpected-result",
+            "message": "Request 4 was rejected: the result of \"call_det_2\" does not contain \"New moon\". Output: \"Chunk ID: bd1a06\\nWall time: 0.0000 seconds\\nProcess exited with code 0\\nOriginal token count: 3\\nOutput:\\nFull moon\\n\" (waiting for step 3).",
+            "request": 4,
+            "step": 3
+          },
+          {
+            "code": "missing-step",
+            "message": "Step 3 (reply) was never served.",
+            "step": 3
+          }
+        ],
+        "screen": "\n  >_ OpenAI Codex (v0.180.0)\n     ~/dev/determinalism\n\n\n› Note the phase of the moon\n\n    ▸ Explored files · ran 1 command\n\n■ {\"error\":{\"message\":\"determinalism: this request is not part of the\nscenario\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":null}}\n\n\n\n\n\n› Ask Codex to do anything\n\n  determinalism default · ~/dev/determinalism · Scripted session\n  ← for agents · ? for shortcuts                                       ⚠ 1 warning · f2 to view"
+      }
+    }
+  },
+  "deny": {
+    "permissions": "ask",
+    "steps": [
+      {
+        "type": "shell",
+        "command": "echo 'Full moon' > moon.md"
+      },
+      {
+        "type": "shell",
+        "command": "cat moon.md",
+        "expect": "Full moon"
+      },
+      {
+        "type": "reply",
+        "text": "The moon is on file."
+      }
+    ],
+    "test": [["send", "Note the phase of the moon"], ["deny"]],
+    "recordings": {
+      "claude": {
+        "name": "Claude Code",
+        "version": "2.1.358 (Claude Code)",
+        "issues": [
+          {
+            "code": "missing-step",
+            "message": "Step 2 (shell) was never served.",
+            "step": 2
+          },
+          {
+            "code": "missing-step",
+            "message": "Step 3 (reply) was never served.",
+            "step": 3
+          }
+        ],
+        "screen": "\n ▐▛███▛█   Claude Code v2.1.358\n▝▜██████▀  Opus 5.6 · API Usage Billing\n ▝▝   ▝▝   ~/dev/determinalism\n\n\n❯ Note the phase of the moon\n\n  Did not run 1 call\n  ⎿  $ echo 'Full moon' > moon.md\n  ⎿  Interrupted · What should Claude do instead?\n\n\n\n\n\n────────────────────────────────────────────────────────────────────────────────────────────────\n❯\n────────────────────────────────────────────────────────────────────────────────────────────────\n  ⏸ manual mode on · ? for shortcuts · ← for agents"
+      },
+      "codex": {
+        "name": "Codex",
+        "version": "codex-cli 0.180.0",
+        "issues": [
+          {
+            "code": "missing-step",
+            "message": "Step 2 (shell) was never served.",
+            "step": 2
+          },
+          {
+            "code": "missing-step",
+            "message": "Step 3 (reply) was never served.",
+            "step": 3
+          }
+        ],
+        "screen": "\n  >_ OpenAI Codex (v0.180.0)\n     ~/dev/determinalism\n\n\n› Note the phase of the moon\n\n\n✗ You canceled the request to run echo 'Full moon' > moon.md\n    ▸ Ran echo 'Full moon' > moon.md (exit 1)\n\n■ Conversation interrupted - use /feedback if something went wrong\n\n\n\n\n› Ask Codex to do anything\n\n  determinalism default · ~/dev/determinalism · Scripted session\n  ← for agents · ? for shortcuts                                       ⚠ 1 warning · f2 to view"
+      }
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 ## Tested versions
 
-| | Tested in CI | Also run by hand |
+| Software | Tested in CI | Also run by hand |
 | --- | --- | --- |
 | Codex | the version in [`dev/agents/package.json`](../dev/agents/package.json) | |
 | Claude Code | the version in [`dev/agents/package.json`](../dev/agents/package.json) | |

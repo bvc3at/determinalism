@@ -1,0 +1,15 @@
+---
+import source from "../../../docs/assets/alan.svg?raw";
+
+// His eyes are a prompt, so the cursor gets its own path and can blink. The view box ends at the base of the
+// monitor, so that he can stand on a line.
+const svg = source
+  .replace(/width="512" height="512" viewBox="[^"]*"/, 'viewBox="1128 136 430 383"')
+  .replace(
+    /<path id="prompt"([^>]*) d="(M[^M]*)(M[^"]*)"\/>/,
+    '<path$1 d="$2"/><path class="cursor"$1 d="$3"/>',
+  )
+  .replace(/ id="(?!title)[^"]*"/g, "");
+---
+
+<Fragment set:html={svg} />

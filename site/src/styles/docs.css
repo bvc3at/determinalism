@@ -1,0 +1,75 @@
+:root {
+  --sl-font: var(--font-sans);
+  --sl-font-mono: var(--font-mono);
+  --sl-content-width: 50rem;
+  --sl-nav-height: 3.5rem;
+  --sl-text-h1: 2rem;
+  --sl-text-h2: 1.5rem;
+  --sl-text-h3: 1.1875rem;
+  --sl-text-h4: 1rem;
+}
+
+:root[data-theme="light"] {
+  --sl-color-white: #061124;
+  --sl-color-gray-1: #0c1c36;
+  --sl-color-gray-2: #22344c;
+  --sl-color-gray-3: #44566b;
+  --sl-color-gray-4: #7b8ca0;
+  --sl-color-gray-5: #c5d0dc;
+  --sl-color-gray-6: #e8edf4;
+  --sl-color-gray-7: #f1f4f9;
+  --sl-color-black: #f9fafe;
+  --sl-color-accent-low: #d8f6ea;
+  --sl-color-accent: #007a53;
+  --sl-color-accent-high: #00503a;
+}
+
+:root[data-theme="dark"] {
+  --sl-color-white: #f9fafe;
+  --sl-color-gray-1: #e4eaf2;
+  --sl-color-gray-2: #c3cfda;
+  --sl-color-gray-3: #a9b9c9;
+  --sl-color-gray-4: #5b6f88;
+  --sl-color-gray-5: #2a3d58;
+  --sl-color-gray-6: #0c1c36;
+  --sl-color-black: #061124;
+  --sl-color-accent-low: #0b3b35;
+  --sl-color-accent: #0f8f66;
+  --sl-color-accent-high: #2af2a8;
+}
+
+.site-title img {
+  height: 2.25rem;
+}
+
+body {
+  text-rendering: geometricPrecision;
+}
+
+h1,
+.sl-markdown-content :is(h2, h3, h4) {
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+
+.sl-markdown-content table {
+  display: table;
+  width: 100%;
+}
+
+@media (max-width: 50rem) {
+  .sl-markdown-content table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
+/* The mascot on the page about the name. */
+.sl-markdown-content img[src*="alan"] {
+  width: 8rem;
+}
+
+:root[data-theme="dark"] .expressive-code .frame {
+  outline: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
