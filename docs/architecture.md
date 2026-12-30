@@ -1,0 +1,68 @@
+# Architecture
+
+A run connects three parts: a scenario, a model server, and an agent profile. The scenario says what the
+model does. The server plays it to the agent and checks every request. The profile knows one agent CLI.
+
+## One run
+
+`codex.run(options)` calls `runHeadless()` in `src/run.ts`:
+
+1. Validate the options and the scenario, and find the executable.
+2. Create the sandbox: a private directory with a home, a workspace, and a fixed environment.
+3. Start the model server on `127.0.0.1`. The scenario becomes a plan of native tool calls.
+4. Let the profile write the agent configuration and return the launch parameters.
+5. Read the version of the agent and start it in its own process group.
+6. For each request, the server parses the body, compares it with the next step, and serves or rejects it.
+7. After the exit or the timeout, stop every process that belongs to the run.
+8. Compare the journal with the plan, check the exit and the final message, and save the artifacts.
+9. Delete the sandbox, write `report.json`, and return the result or throw a `RunError`.
+
+Before step 5 starts the agent, every failure is a `SetupError`. After it, failures are collected as issues,
+so one problem does not hide the others.
+
+## Modules
+
+| Module | Responsibility |
+| --- | --- |
+| `src/index.ts` | The public API. Nothing else is public |
+| `src/scenario.ts` | Step types, constructors, and validation. Plain data only |
+| `src/run.ts` | The order of a run, its options, its result, and the outcome checks |
+| `src/model.ts` | The model server: matches requests to steps, keeps the journal, and explains mismatches |
+| `src/wire.ts` | Parses the bodies of the OpenAI Responses and Anthropic Messages protocols into one shape |
+| `src/agents/profile.ts` | The interface of an agent profile |
+| `src/agents/*.ts` | One profile per CLI: configuration, arguments, native tools, transcripts |
+| `src/sandbox.ts` | Directories and environment of a run |
+| `src/process.ts` | Starts processes, applies the timeout, and finds and stops leftovers |
+| `src/artifacts.ts` | The files that stay after a run |
+| `src/errors.ts` | `SetupError`, which most modules throw |
+
+## Rules
+
+- `src/scenario.ts` knows no agent, no process, and no protocol. This lets one scenario drive every agent.
+- Only `src/agents/` contains facts about one CLI, such as flags, file locations, and tool names.
+- Only `src/wire.ts` reads request bodies. Other modules use `ModelRequest`.
+- Only `src/model.ts` uses AIMock. See [decision 2](decisions/0002-loopback-server-in-front-of-aimock.md).
+- All state belongs to one run, so runs can be parallel. The one exception is the list of running agents in
+  `src/process.ts`, which stops them when the calling process exits.
+- Modules do not import each other in cycles. The linter enforces this.
+
+## Add an agent
+
+1. If the CLI speaks a new protocol, add a parser to `src/wire.ts`.
+2. Write a profile in `src/agents/`. Find a status for `rejectStatus` that the CLI does not retry.
+3. Export the agent from `src/index.ts`.
+4. Add the agent to `test/agents/shared.test.ts`, and add a test for its transcript.
+5. Pin its version in `dev/agents/package.json`.
+6. Update [Scenarios](scenarios.md#steps) and [Compatibility](compatibility.md).
+
+## Tests
+
+| Location | Agent | Purpose |
+| --- | --- | --- |
+| `test/*.test.ts` | `test/support/scripted-agent.mjs` | Failures that a real CLI does not produce on demand |
+| `test/agents/` | real CLIs | What the library assumes about each CLI |
+| `examples/` | real CLIs | The documented use |
+| `dev/scripts/test-package.ts` | scripted agent | The packed package, its types, and the example of the README |
+
+Tests use the public API where they can. A missing CLI fails the tests in `test/agents`, so a skipped agent
+never looks like a supported one.

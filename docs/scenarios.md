@@ -1,0 +1,51 @@
+# Scenarios
+
+A scenario is a list of model actions. It is plain data and does not know the prompt, the process,
+or the agent. One scenario can drive several agents and parallel runs.
+
+```ts
+import { reply, scenario, shell } from "determinalism";
+
+const model = scenario([
+  shell("npm test", { expect: "0 failing" }),
+  reply("All tests pass."),
+]);
+```
+
+`scenario()` validates the steps and returns an immutable copy.
+
+## Steps
+
+| Step | Codex | Claude Code |
+| --- | --- | --- |
+| `shell(command)` | `exec_command` | `Bash` |
+| `read(path)` | not available | `Read` |
+| `write(path, content)` | not available | `Write` |
+| `tool(name, input)` | any top-level function tool | any native tool |
+| `reply(text)` | final message | final message |
+
+Paths are relative to the workspace. A step without a native tool fails before the agent starts. The
+last step must be a `reply`, which ends the turn.
+
+## Expectations
+
+Every tool step accepts these options:
+
+- `expect`: text that the tool result must contain. It must not be empty. The whole result is searched,
+  and for Codex commands that includes the status lines above the output.
+- `expectError`: set it to `true` when the call is supposed to fail. By default, a failed call fails
+  the run. This check needs an agent that reports the status. Codex reports it only for commands that
+  it started. To script a command that Codex refuses, use `tool()` and check the message with `expect`.
+- `id`: the call ID. The default is generated from the step number, so it is the same in every run. An ID
+  is unique in the scenario and has 1 to 64 letters, digits, `_` or `-`.
+
+## Background requests
+
+An agent can send requests next to the conversation, for example to generate a title. The library knows
+the title requests of the supported agents. To accept others, pass rules in the
+[`background` option](runs.md#options) of a run.
+
+A rule is `{ name, textIncludes, reply }`. It accepts a request that offers no tools and contains
+`textIncludes` anywhere in its instructions or conversation, including earlier messages. The match is
+case-sensitive, so choose a specific text. `reply` is the answer, and `name` labels the request in the
+journal. A request without tools can match only a background rule and never a scenario step.
