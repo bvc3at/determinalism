@@ -33,7 +33,16 @@ describe("real agents", { concurrency: 2 }, () => {
     const runs = [codex, claude, codex, claude].map((agent, index) =>
       agent.run({ model, prompt: `Run ${index}`, files: { "input.txt": `PROOF-${index}` } }),
     );
-    const results = (await Promise.all(runs)).map((result) => cleanUp(t, result));
+    // Register the cleanup of every run before a failed one ends the test.
+    const settled = await Promise.allSettled(runs);
+    for (const outcome of settled) {
+      if (outcome.status === "fulfilled") cleanUp(t, outcome.value);
+      else if (outcome.reason instanceof RunError) cleanUp(t, outcome.reason.result);
+    }
+    const results = settled.map((outcome) => {
+      if (outcome.status === "rejected") throw outcome.reason;
+      return outcome.value;
+    });
 
     assert.equal(new Set(results.map(({ sandboxRoot }) => sandboxRoot)).size, runs.length);
     results.forEach(({ artifacts, journal }, index) => {
