@@ -30,6 +30,12 @@ export async function createArtifacts(requested: string | undefined): Promise<Ar
     if ((await readdir(dir)).length > 0) {
       throw new SetupError(`The artifact directory ${dir} is not empty.`);
     }
+    // Two runs can see the same empty directory, but only one can create the file. The final report
+    // replaces it.
+    await writeFile(join(dir, "report.json"), "", { flag: "wx" }).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      throw new SetupError(`The artifact directory ${dir} is used by another run.`);
+    });
   }
   return {
     dir,

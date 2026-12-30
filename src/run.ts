@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import type { AgentProfile, BackgroundRule } from "./agents/profile.ts";
 import { createArtifacts, saveArtifacts, type Artifacts } from "./artifacts.ts";
 import { SetupError } from "./errors.ts";
@@ -122,6 +122,10 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         env,
         timeoutMs,
         sandboxRoot: sandbox.root,
+      }).catch(async (error: unknown) => {
+        // Nothing was saved, so a requested directory becomes available again.
+        await rm(artifacts.report, { force: true }).catch(() => undefined);
+        throw error;
       });
       const { journal, issues: modelIssues } = server.verify();
       const finalMessage = await launch.finalMessage(outcome.stdout);

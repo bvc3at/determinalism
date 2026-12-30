@@ -11,6 +11,7 @@ import {
   reply,
   RunError,
   scenario,
+  SetupError,
   shell,
   type RunOptions,
   type RunResult,
@@ -181,6 +182,28 @@ describe("headless runs", { concurrency: 4 }, () => {
       assert.equal(existsSync(error.result.sandboxRoot), false);
     });
   }
+
+  test("parallel runs cannot share a requested artifact directory", async (t) => {
+    const artifactsDir = await mkdtemp(join(tmpdir(), "determinalism-test-"));
+    t.after(() => rm(artifactsDir, { recursive: true, force: true }));
+    const modes = ["correct", "background"];
+    const settled = await Promise.allSettled(
+      modes.map((mode) => codex.run(options(mode, { artifactsDir }))),
+    );
+    const rejected = settled.filter((outcome) => outcome.status === "rejected");
+    assert.equal(rejected.length, 1);
+    assert.ok(rejected[0]!.reason instanceof SetupError, String(rejected[0]!.reason));
+
+    const winner = settled.findIndex(({ status }) => status === "fulfilled");
+    const { value } = settled[winner] as PromiseFulfilledResult<RunResult>;
+    const report = JSON.parse(readFileSync(value.artifacts.report, "utf8"));
+    assert.equal(report.sandboxRoot, value.sandboxRoot);
+    const journal = JSON.parse(readFileSync(value.artifacts.journal, "utf8"));
+    assert.equal(journal.length, value.journal.length);
+    assert.equal(value.artifacts.transcripts.length, 1);
+    const transcript = readFileSync(value.artifacts.transcripts[0]!, "utf8");
+    assert.match(transcript, new RegExp(`"mode":"${modes[winner]}"`));
+  });
 
   test("artifacts go to a requested empty directory", async (t) => {
     const artifactsDir = await mkdtemp(join(tmpdir(), "determinalism-test-"));
