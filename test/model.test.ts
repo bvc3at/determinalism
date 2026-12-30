@@ -273,6 +273,26 @@ test("a request to an unknown path is reported", async (t) => {
   assert.equal(journal[1]?.path, "/v1/models");
 });
 
+test("the journal keeps the order of requests to unknown and known paths", async (t) => {
+  const model = await start(t, codexProfile, scenario([reply("DONE")]));
+  await model.send({}, "/first");
+  await model.send({}, "/second");
+  await model.send(codexRequest(user(PROMPT)));
+  const { issues, journal } = model.verify();
+  assert.deepEqual(
+    journal.map(({ path, status, outcome }) => [path, status, outcome.kind]),
+    [
+      ["/first", 404, "rejected"],
+      ["/second", 404, "rejected"],
+      ["/v1/responses", 200, "step"],
+    ],
+  );
+  assert.deepEqual(issues.map(({ code, request }) => [code, request]), [
+    ["unexpected-request", 1],
+    ["unexpected-request", 2],
+  ]);
+});
+
 test("a credential other than the dummy key is reported without its value", async (t) => {
   const model = await start(t, codexProfile, scenario([reply("DONE")]));
   await model.send(codexRequest(user(PROMPT)), "/v1/responses", {

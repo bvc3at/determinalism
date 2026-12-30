@@ -80,10 +80,12 @@ type Mismatch = Pick<Issue, "code" | "message">;
 
 /** A request that never reached the model endpoint. */
 interface StrayRequest {
-  timestamp: number;
-  method: string;
-  path: string;
+  /** Number of model requests that AIMock had journaled before it. */
+  before: number;
+  record: JournalRecord;
 }
+
+const STRAY_STATUS = 404;
 
 /** Starts a fresh model server on loopback. All of its state belongs to one run. */
 export async function startModel(options: ModelOptions): Promise<ModelServer> {
@@ -163,9 +165,12 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
       });
       return;
     }
-    strays.push({ timestamp: Date.now(), method, path });
+    strays.push({
+      before: mock.getRequests().length,
+      record: { method, path, status: STRAY_STATUS, outcome: { kind: "rejected" }, toolResults: [] },
+    });
     request.resume();
-    response.writeHead(404, { "content-type": "application/json" });
+    response.writeHead(STRAY_STATUS, { "content-type": "application/json" });
     response.end(JSON.stringify({ error: { message: "determinalism: unknown path" } }));
   });
 
@@ -314,27 +319,20 @@ function toRecords(
   outcomes: ReadonlyMap<Fixture, Outcome>,
   profile: AgentProfile,
 ): JournalRecord[] {
-  const served = entries.map((entry) => ({
-    timestamp: entry.timestamp,
-    record: {
-      method: entry.method,
-      path: entry.path,
-      status: entry.response.status,
-      // AIMock answers malformed bodies itself, without a fixture.
-      outcome: (entry.response.fixture && outcomes.get(entry.response.fixture)) ?? {
-        kind: "rejected" as const,
-      },
-      toolResults: profile.parseRequest(entry.requestBody)?.toolResults ?? [],
-      body: entry.requestBody,
+  const records = entries.map((entry): JournalRecord => ({
+    method: entry.method,
+    path: entry.path,
+    status: entry.response.status,
+    // AIMock answers malformed bodies itself, without a fixture.
+    outcome: (entry.response.fixture && outcomes.get(entry.response.fixture)) ?? {
+      kind: "rejected",
     },
+    toolResults: profile.parseRequest(entry.requestBody)?.toolResults ?? [],
+    body: entry.requestBody,
   }));
-  const unknown = strays.map(({ timestamp, method, path }) => ({
-    timestamp,
-    record: { method, path, status: 404, outcome: { kind: "rejected" as const }, toolResults: [] },
-  }));
-  return [...served, ...unknown]
-    .sort((a, b) => a.timestamp - b.timestamp)
-    .map(({ record }) => record);
+  // From the last to the first, so an insertion does not shift the positions still to come.
+  for (const { before, record } of strays.toReversed()) records.splice(before, 0, record);
+  return records;
 }
 
 function verifyJournal(
