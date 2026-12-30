@@ -11,14 +11,19 @@ them with your permissions, so script only commands that you would run yourself.
 Each run gets a new home directory, XDG directories, workspace and model server on `127.0.0.1`. After
 the run, the library tries to stop leftover processes and delete the sandbox. See [Known limits](#known-limits).
 
+The profile trusts the temporary workspace and configures the agent to allow scripted tools. A private
+`TMUX_TMPDIR` keeps new tmux servers separate. Socket paths must be short, so the session needs a
+writable `/tmp` even if `TMPDIR` points elsewhere. In an [external session](external.md), stop the agent
+and its terminal before calling `finish()`.
+
 ## Environment
 
 The agent sees `PATH` and an otherwise fixed environment with a dummy key. It sees no other variable of
 the calling process.
 
 `env` adds variables and can replace `PATH`, `SHELL`, `LANG`, `TZ` and `NO_COLOR`. An entry that replaces
-any other default, such as `HOME`, a proxy, or the model address, throws a `SetupError`. This is not
-complete protection. `args`, and variables that the run does not set itself, can still redirect an agent,
+any other default, such as `HOME`, a proxy, or the model address, throws a `SetupError`. The same
+applies to `TMUX`, which could select an existing server. `args`, and variables that the run does not set itself, can still redirect an agent,
 so pass only what you need and not your whole `process.env`.
 
 ## Network
@@ -48,6 +53,7 @@ This check covers only requests that reach the local server.
 
 - Machine-wide agent settings that an administrator installed still apply.
 - A process that leaves its session, its parent, and the sandbox directory is not found by the cleanup.
-- If a signal kills the calling process, the agent is not stopped and the sandbox stays on disk.
+- If a signal kills a TypeScript caller, the agent and sandbox may remain. The `with` command handles
+  SIGINT, SIGTERM and SIGHUP.
 
 To report a vulnerability, see the [security policy](../.github/SECURITY.md).

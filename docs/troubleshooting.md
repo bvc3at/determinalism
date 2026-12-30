@@ -39,6 +39,7 @@ searches earlier messages.
 | `unexpected-result` | The tool ran, but its result is not the expected one | `Output:` in the message. Then `expect` and `expectError` of the step |
 | `missing-step` | The agent never asked for this step | The issues above it. If there are none, the agent stopped early |
 | `credentials` | A request carried another key than the dummy key | `args`, `env`, and machine-wide settings of the agent |
+| `interrupted` | A signal interrupted `determinalism with` | The signal name and the command's cleanup trap |
 | `timeout` | The agent did not exit in time | A command that waits for input, or a low `timeoutMs` |
 | `exit` | The agent exited with an error or was stopped by a signal | `stderr.log` |
 | `final-message` | The agent reported another text than the last `reply` | Hooks or `args` that change the output |

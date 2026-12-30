@@ -5,7 +5,8 @@ Start with the example in the [main README](../README.md).
 ## Use
 
 - [Scenarios](scenarios.md): the steps of the model and what they expect from the agent.
-- [Runs](runs.md): run options, checks, errors, and saved files.
+- [Runs](runs.md) covers headless runs, checks, errors and saved files.
+- [External sessions](external.md) explains how to start the agent from your own program or shell script.
 - [Isolation and security](isolation.md): what a run protects, what it stores, and what it does not
   protect.
 - [Compatibility](compatibility.md): tested agent versions and platforms, known limits, versioning.

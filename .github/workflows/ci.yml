@@ -92,6 +92,15 @@ jobs:
           sudo install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
           sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
       - run: npm ci
+      - name: Provide tmux for external sessions
+        run: |
+          if ! command -v tmux; then
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              sudo apt-get install --yes tmux
+            else
+              brew install tmux
+            fi
+          fi
       - name: Install the pinned agents
         run: |
           npm ci --prefix dev/agents

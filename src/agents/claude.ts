@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMessagesRequest } from "../wire.ts";
 import type { AgentProfile } from "./profile.ts";
@@ -13,8 +13,8 @@ export const claudeProfile: AgentProfile = {
     // Sent by the TUI. `claude -p` does not send it.
     {
       name: "title",
-      textIncludes: "Write the title in the predominant language",
-      reply: "Scripted session",
+      matches: ({ lastUserText }) => isTitleRequest(lastUserText),
+      reply: JSON.stringify({ title: "Scripted session" }),
     },
   ],
 
@@ -36,20 +36,23 @@ export const claudeProfile: AgentProfile = {
     }
   },
 
-  async prepare({ modelUrl, apiKey, home, prompt, tools, extraArgs }) {
+  async configure({ modelUrl, apiKey, home, workspace, tools }) {
     const configDir = join(home, ".claude");
     await mkdir(configDir, { recursive: true });
+    const save = (name: string, value: object) =>
+      writeFile(join(configDir, name), `${JSON.stringify(value, null, 2)}\n`);
+    // Answers to the questions that the TUI asks on its first start.
+    await save(".claude.json", {
+      hasCompletedOnboarding: true,
+      customApiKeyResponses: { approved: [apiKey.slice(-20)], rejected: [] },
+      projects: { [workspace]: { hasTrustDialogAccepted: true } },
+    });
+    // In auto mode, a model decides about permissions, and a scenario has no such model. Claude also
+    // offers that mode on its first start unless it is disabled.
+    await save("settings.json", {
+      permissions: { defaultMode: "default", disableAutoMode: "disable", allow: tools },
+    });
     return {
-      args: [
-        "--print",
-        "--output-format",
-        "json",
-        // Without a terminal nobody can approve a tool. Only the scenario's tools are allowed.
-        ...(tools.length > 0 ? [`--allowedTools=${tools.join(",")}`] : []),
-        ...extraArgs,
-        "--",
-        prompt,
-      ],
       env: {
         CLAUDE_CONFIG_DIR: configDir,
         ANTHROPIC_BASE_URL: modelUrl,
@@ -58,14 +61,50 @@ export const claudeProfile: AgentProfile = {
         DISABLE_AUTOUPDATER: "1",
       },
       transcripts: join(configDir, "projects"),
-      finalMessage: async (stdout) => {
-        try {
-          const { result } = JSON.parse(stdout) as { result?: unknown };
-          return typeof result === "string" ? result : undefined;
-        } catch {
-          return undefined;
-        }
-      },
     };
   },
+
+  headless: ({ prompt, tools, extraArgs }) => ({
+    args: [
+      "--print",
+      "--output-format",
+      "json",
+      // Also in settings.json, but the arguments of the caller can exclude the user settings.
+      ...(tools.length > 0 ? [`--allowedTools=${tools.join(",")}`] : []),
+      ...extraArgs,
+      "--",
+      prompt,
+    ],
+    finalMessage: async (stdout) => {
+      try {
+        const { result } = JSON.parse(stdout) as { result?: unknown };
+        return typeof result === "string" ? result : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  }),
 };
+
+/**
+ * The whole message is a <session> block with the conversation and the instruction after it. Other
+ * tagged blocks may come first. A conversation can quote all of this, so the text alone proves nothing.
+ */
+function isTitleRequest(message: string): boolean {
+  const end = message.lastIndexOf("\n</session>");
+  if (end === -1) return false;
+  const instruction = message.slice(end + "\n</session>".length).trim();
+  if (!/^Write the title in the predominant language[^\n]*$/.test(instruction)) return false;
+  let start = 0;
+  while (!message.startsWith("<session>\n", start)) {
+    const tag = /<([\w-]+)>/y;
+    tag.lastIndex = start;
+    const name = tag.exec(message)?.[1];
+    if (name === undefined) return false;
+    const close = message.indexOf(`</${name}>`, tag.lastIndex);
+    if (close === -1) return false;
+    start = close + `</${name}>`.length;
+    while (/\s/.test(message.charAt(start))) start += 1;
+  }
+  return start < end;
+}

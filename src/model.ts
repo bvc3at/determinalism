@@ -14,6 +14,14 @@ export type Outcome =
   /** Not part of the scenario. */
   | { kind: "rejected" };
 
+/** One request in the live event file: a journal record without its body, plus its verdict. */
+export interface ModelEvent extends Omit<JournalRecord, "body"> {
+  /** Position in the journal, from 1. */
+  request: number;
+  /** Why the request was rejected. */
+  issue?: Issue;
+}
+
 /** One HTTP request that the agent sent to the model server. */
 export interface JournalRecord {
   method: string;
@@ -35,6 +43,7 @@ export type IssueCode =
   | "missing-step"
   | "credentials"
   | "timeout"
+  | "interrupted"
   | "exit"
   | "final-message"
   | "artifacts"
@@ -56,6 +65,8 @@ export interface ModelOptions {
   prompt: string;
   apiKey: string;
   background?: readonly BackgroundRule[];
+  /** Called once per request, before the agent receives the response. */
+  onEvent?: (event: ModelEvent) => void;
 }
 
 export interface ModelVerification {
@@ -67,8 +78,9 @@ export interface ModelServer {
   url: string;
   /** Native tools that the scenario calls. */
   tools: string[];
-  /** Compares the requests received so far with the scenario. */
+  /** Compares the requests received so far with the scenario. Also works after stop(). */
   verify(): ModelVerification;
+  /** Closes the server and its connections. Can be repeated. */
   stop(): Promise<void>;
 }
 
@@ -127,11 +139,18 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
       },
     );
   });
-  for (const rule of [...profile.background, ...(options.background ?? [])]) {
+  for (const { name, reply, matches } of profile.background) {
     addRule(
-      { kind: "background", rule: rule.name },
-      { content: rule.reply },
-      (request) => request.tools.length === 0 && request.text.includes(rule.textIncludes),
+      { kind: "background", rule: name },
+      { content: reply },
+      (request) => request.tools.length === 0 && request.toolResults.length === 0 && matches(request),
+    );
+  }
+  for (const { name, reply, textIncludes } of options.background ?? []) {
+    addRule(
+      { kind: "background", rule: name },
+      { content: reply },
+      (request) => request.tools.length === 0 && request.text.includes(textIncludes),
     );
   }
   const rejection: Fixture = {
@@ -151,7 +170,28 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
   // reaches it. This server records everything else.
   const strays: StrayRequest[] = [];
   let foreignCredentials = 0;
+  // AIMock does not return its journal after it stopped.
+  let entries = () => mock.getRequests();
+  const verify = () =>
+    verifyJournal(plan, prompt, profile, toRecords(entries(), strays, outcomes, profile));
+  let reported = 0;
+  const reportEvents = () => {
+    if (!options.onEvent) return;
+    const { journal, issues } = verify();
+    for (const { body, ...record } of journal.slice(reported)) {
+      reported += 1;
+      const issue = issues.find(({ request }) => request === reported);
+      options.onEvent({ request: reported, ...record, ...(issue && { issue }) });
+    }
+  };
   const server = createServer((request, response) => {
+    // Every request is journaled before its response starts, so whoever sees an effect of the
+    // response also finds the event.
+    const writeHead = response.writeHead;
+    response.writeHead = function (this: typeof response, ...args: unknown[]) {
+      reportEvents();
+      return Reflect.apply(writeHead, this, args);
+    } as typeof writeHead;
     const method = request.method ?? "GET";
     const path = (request.url ?? "/").split("?")[0]!;
     const credentials = [
@@ -160,9 +200,13 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     ].filter((value) => value !== undefined);
     if (credentials.some((value) => value !== options.apiKey)) foreignCredentials += 1;
     if (method === "POST" && path === profile.endpoint) {
-      mock.requestHandler(request, response).catch((error: unknown) => {
-        response.destroy(error instanceof Error ? error : new Error(String(error)));
-      });
+      mock
+        .requestHandler(request, response)
+        // AIMock sends no response when the client disconnects during the upload.
+        .finally(reportEvents)
+        .catch((error: unknown) => {
+          response.destroy(error instanceof Error ? error : new Error(String(error)));
+        });
       return;
     }
     strays.push({
@@ -182,16 +226,12 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     throw error;
   }
 
+  let stopped: Promise<void> | undefined;
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     tools: [...new Set(plan.flatMap((step) => (step.action === "reply" ? [] : [step.call.name])))],
     verify: () => {
-      const verification = verifyJournal(
-        plan,
-        prompt,
-        profile,
-        toRecords(mock.getRequests(), strays, outcomes, profile),
-      );
+      const verification = verify();
       if (foreignCredentials > 0) {
         verification.issues.unshift({
           code: "credentials",
@@ -202,11 +242,15 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
       }
       return verification;
     },
-    stop: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      await mock.stop();
-    },
+    stop: () =>
+      (stopped ??= (async () => {
+        const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+        server.closeAllConnections();
+        await closed;
+        const received = mock.getRequests();
+        entries = () => received;
+        await mock.stop();
+      })()),
   };
 }
 
