@@ -139,6 +139,10 @@ Each run gets a new home directory, XDG directories, workspace, and model server
 agent sees `PATH` and an otherwise fixed environment with a dummy key. After the run, its remaining
 processes are stopped and the sandbox is deleted.
 
+Your `env` and `args` are applied on top of these defaults, so they can undo the isolation, for example
+by replacing `HOME` or the model address. Pass only the variables you need, not your whole
+`process.env`.
+
 **Scripted commands are real.** Codex runs them in its own `workspace-write` sandbox. Claude Code runs
 them with your permissions, so script only commands that you would run yourself.
 
