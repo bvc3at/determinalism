@@ -68,7 +68,8 @@ describe("real agents", { concurrency: 2 }, () => {
       assert.equal(journal[1]?.toolResults[0]?.isError, true);
     });
 
-    test(`${name} is stopped on timeout together with its command`, async (t) => {
+    // Without its own limit, a broken timeout would block the whole suite.
+    test(`${name} is stopped on timeout together with its command`, { timeout: 30_000 }, async (t) => {
       // An unusual duration identifies the command in the process list.
       const duration = `${60_000 + process.pid}.${name === "codex" ? 1 : 2}`;
       const model = scenario([shell(`sleep ${duration}`), reply("DONE")]);

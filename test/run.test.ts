@@ -126,7 +126,8 @@ describe("headless runs", { concurrency: 4 }, () => {
     );
   });
 
-  test("a hanging agent is stopped together with its detached command", async (t) => {
+  // Without its own limit, a broken timeout would block the whole suite.
+  test("a hanging agent is stopped together with its detached command", { timeout: 30_000 }, async (t) => {
     const started = performance.now();
     const error = await runFailing(t, "hang", { timeoutMs: 1_000 });
     assert.ok(performance.now() - started < 15_000);
