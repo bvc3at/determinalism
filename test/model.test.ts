@@ -5,7 +5,17 @@ import { claudeProfile } from "../src/agents/claude.ts";
 import { codexProfile } from "../src/agents/codex.ts";
 import type { AgentProfile, BackgroundRule } from "../src/agents/profile.ts";
 import { startModel } from "../src/model.ts";
-import { read, reply, scenario, shell, tool, write, type Scenario } from "../src/scenario.ts";
+import {
+  read,
+  reply,
+  scenario,
+  shell,
+  tool,
+  write,
+  type Scenario,
+  type ToolExpectation,
+  type ToolStep,
+} from "../src/scenario.ts";
 
 const API_KEY = "dummy";
 const PROMPT = "Check status";
@@ -236,14 +246,16 @@ for (const [name, items, code] of wrongResults) {
   });
 }
 
-const unfinished: [string, string][] = [
-  ["that is still running", "Process running with session ID 7\nOutput:\nOK"],
-  ["without an exit status", "OK"],
+const RUNNING = "Process running with session ID 7\nOutput:\nOK";
+const unfinished: [string, string, RegExp, (options: ToolExpectation) => ToolStep][] = [
+  ["a running shell() command", RUNNING, /is still running/, (options) => shell("printf OK", options)],
+  ["a running tool() command", RUNNING, /is still running/, (options) => tool("exec_command", {}, options)],
+  ["a refused shell() command", "OK", /has no exit status/, (options) => shell("printf OK", options)],
 ];
-for (const [name, text] of unfinished) {
+for (const [name, text, message, step] of unfinished) {
   for (const expectError of [false, true]) {
-    test(`a command ${name} is not finished, expectError: ${expectError}`, async (t) => {
-      const steps = [shell("printf OK", { id: "call_a", expect: "OK", expectError }), reply("DONE")];
+    test(`${name} does not release the reply, expectError: ${expectError}`, async (t) => {
+      const steps = [step({ id: "call_a", expect: "OK", expectError }), reply("DONE")];
       const model = await start(t, codexProfile, scenario(steps));
       await model.send(codexRequest(user(PROMPT)));
       const item = { type: "function_call_output", call_id: "call_a", output: text };
@@ -251,7 +263,7 @@ for (const [name, text] of unfinished) {
       assert.equal(response.status, 400);
       assert.doesNotMatch(response.text, /DONE/);
       assert.deepEqual(model.codes(), ["unexpected-result", "missing-step"]);
-      assert.match(model.verify().issues[0]!.message, /has no exit status/);
+      assert.match(model.verify().issues[0]!.message, message);
     });
   }
 }

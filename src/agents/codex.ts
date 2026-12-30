@@ -22,7 +22,7 @@ export const codexProfile: AgentProfile = {
 
   parseRequest(body) {
     const request = parseResponsesRequest(body);
-    return request && withExitStatus(request);
+    return request && withCommandStatus(request);
   },
 
   toNativeCall(step) {
@@ -81,16 +81,20 @@ export const codexProfile: AgentProfile = {
 };
 
 /**
- * Codex reports the exit status as text above the output of a command. It is absent while the command
- * is still running, and then `isError` stays undefined.
+ * Codex reports the status of a command as text above its output. A command that it refused or could
+ * not start has no status, and then `isError` stays undefined.
  */
-function withExitStatus(request: ModelRequest): ModelRequest {
+function withCommandStatus(request: ModelRequest): ModelRequest {
   return {
     ...request,
     toolResults: request.toolResults.map((result) => {
       const header = result.output.split(/^Output:$/m, 1)[0]!;
       const exitCode = /^Process exited with code (-?\d+)$/m.exec(header)?.[1];
-      return exitCode === undefined ? result : { ...result, isError: exitCode !== "0" };
+      return {
+        ...result,
+        isError: exitCode === undefined ? undefined : exitCode !== "0",
+        isRunning: /^Process running with session ID /m.test(header),
+      };
     }),
   };
 }

@@ -284,11 +284,20 @@ function findResultMismatch(
   if (results.length > 1) {
     return unexpected(`it returns ${describeResults(results)}, but only "${callId}" was called`);
   }
+  // Also for native calls: the scenario cannot name the session in which the command continues.
+  if (result.isRunning) {
+    return {
+      code: "unexpected-result",
+      message:
+        `the command of "${callId}" is still running, so its result is incomplete. ` +
+        `Output: ${quote(result.output)}`,
+    };
+  }
   if (step.type === "shell" && result.isError === undefined) {
     return {
       code: "unexpected-result",
       message:
-        `the result of "${callId}" has no exit status, so the command did not finish. ` +
+        `the result of "${callId}" has no exit status, so the command did not run to its end. ` +
         `Output: ${quote(result.output)}`,
     };
   }

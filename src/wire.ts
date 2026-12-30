@@ -5,6 +5,8 @@ export interface ToolResult {
   output: string;
   /** Undefined when the agent does not say whether the call failed. */
   isError: boolean | undefined;
+  /** The agent returned this result before the command finished. */
+  isRunning: boolean;
 }
 
 /** The parts of a model request that decide which scenario step it belongs to. */
@@ -46,6 +48,7 @@ export function parseResponsesRequest(body: unknown): ModelRequest | undefined {
         callId: callIdOf(item.call_id),
         output: textOf(item.output),
         isError: undefined,
+        isRunning: false,
       })),
   };
 }
@@ -72,6 +75,7 @@ export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
         callId: callIdOf(block.tool_use_id),
         output: textOf(block.content),
         isError: block.is_error === true,
+        isRunning: false,
       })),
   };
 }

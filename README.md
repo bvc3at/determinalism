@@ -74,7 +74,8 @@ Every tool step accepts these options:
 - `expect`: text that the tool result must contain. It must not be empty. The whole result is searched,
   and for Codex commands that includes the status lines above the output.
 - `expectError`: set it to `true` when the call is supposed to fail. By default, a failed call fails
-  the run. This check needs an agent that reports the status. Codex reports it only for commands.
+  the run. This check needs an agent that reports the status. Codex reports it only for commands that
+  it started. To script a command that Codex refuses, use `tool()` and check the message with `expect`.
 - `id`: the call ID. The default is generated from the step number, so it is the same in every run. An ID
   is unique in the scenario and has 1 to 64 letters, digits, `_` or `-`.
 
@@ -169,7 +170,8 @@ looks like a supported one. No test contacts a live model or reads your credenti
   another program started.
 - The prompt must reach the model unchanged, so prompts that the agent expands, such as slash commands,
   fail.
-- A Codex `shell` step must finish within 30 seconds, the longest that Codex waits for a command.
+- A Codex `shell` step must finish within 30 seconds, the longest that Codex waits for a command. A
+  command that is still running fails the run, also when `tool()` started it.
 - For Codex, `tool()` cannot call tools inside a namespace, such as `spawn_agent`, or custom tools with
   free-form input.
 - Neither tested CLI sends background requests in headless mode. The rules for title requests are tested

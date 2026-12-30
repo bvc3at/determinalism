@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { test } from "node:test";
-import { codex, reply, scenario, shell } from "determinalism";
+import { codex, reply, RunError, scenario, shell, tool } from "determinalism";
 
 const PROOF = "FRIRING-CODEX-PROOF";
 
@@ -55,4 +55,20 @@ test("real codex exec runs the scripted command and persists its rollout", async
   assert.equal(output?.call_id, "call_f9");
   const finished = rollout.find((line) => line.payload?.type === "task_complete")?.payload;
   assert.equal(finished?.last_agent_message, "STUB-DONE");
+});
+
+test("real codex exec gets no reply while its command is still running", async (t) => {
+  const input = { cmd: "printf PARTIAL; sleep 60", yield_time_ms: 250 };
+  const model = scenario([tool("exec_command", input, { expect: "PARTIAL" }), reply("DONE")]);
+
+  const error = await codex.run({ model, prompt: "Go" }).catch((reason: unknown) => reason);
+  assert.ok(error instanceof RunError, String(error));
+  const { artifacts, issues } = error.result;
+  t.after(() => rm(artifacts.dir, { recursive: true, force: true }));
+
+  assert.deepEqual(
+    issues.map(({ code }) => code),
+    ["unexpected-result", "exit", "missing-step"],
+  );
+  assert.match(issues[0]!.message, /is still running, .*PARTIAL/);
 });
