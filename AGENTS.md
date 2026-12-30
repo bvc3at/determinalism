@@ -14,7 +14,7 @@ between the modules.
 | `just check` | Everything that CI checks without an agent CLI. Run it before you finish |
 | `just fmt` | Format the code and fix lint findings |
 | `just test-offline` | Tests that need no agent CLI |
-| `just test` | All tests. Needs `codex` and `claude` on `PATH` |
+| `just test` | All tests. Needs `codex`, `claude` and `tmux` on `PATH` |
 | `just test-pinned` | All tests with the agent versions that CI uses |
 | `just test-package` | Install the packed package in an empty project and use it |
 

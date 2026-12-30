@@ -10,6 +10,8 @@ export interface Sandbox {
   workspace: string;
   /** Files of the launcher itself, outside the workspace and the home directory. */
   scratch: string;
+  /** For Unix sockets, whose paths must be shorter than most temp directories allow. */
+  sockets: string;
   env: Record<string, string>;
   remove(): Promise<void>;
 }
@@ -22,14 +24,29 @@ export async function createSandbox(files: Readonly<Record<string, string>>): Pr
   for (const path of Object.keys(files)) assertWorkspacePath(path, "Workspace file");
   // Agents compare resolved paths, and the macOS temp directory is behind a symlink.
   const root = await mkdtemp(join(await realpath(tmpdir()), "determinalism-"));
-  const remove = () => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  let sockets: string | undefined;
+  const remove = async () => {
+    const directories = [root, sockets].filter((directory) => directory !== undefined);
+    // Independent of each other, so a failure of one must not keep the other.
+    const removals = await Promise.allSettled(
+      directories.map((directory) =>
+        rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }),
+      ),
+    );
+    const failures = removals.filter((removal) => removal.status === "rejected");
+    if (failures.length > 0) {
+      throw new Error(failures.map(({ reason }) => (reason as Error).message).join("\n"));
+    }
+  };
   try {
+    sockets = await mkdtemp(join(await realpath("/tmp"), "det-"));
     const path = (name: string) => join(root, name);
     const sandbox: Sandbox = {
       root,
       home: path("home"),
       workspace: path("workspace"),
       scratch: path("scratch"),
+      sockets,
       env: {
         // The executable search path is the only value taken from the caller's environment.
         PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
@@ -40,6 +57,8 @@ export async function createSandbox(files: Readonly<Record<string, string>>): Pr
         XDG_DATA_HOME: path("xdg/data"),
         XDG_STATE_HOME: path("xdg/state"),
         XDG_RUNTIME_DIR: path("xdg/runtime"),
+        // Without it, a plain `tmux` command reaches the server of the user.
+        TMUX_TMPDIR: sockets,
         SHELL: "/bin/sh",
         LANG: "en_US.UTF-8",
         TZ: "UTC",

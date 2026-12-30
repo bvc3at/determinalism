@@ -19,8 +19,8 @@ Windows is not supported.
 
 ## Limits of a run
 
-- One prompt and one turn per run. There is no resume, terminal UI, or attachment to an agent that
-  another program started.
+- One prompt and one turn per session. There is no resume. For an [external session](external.md),
+  prepare the environment before starting the agent or its terminal server.
 - The new user message must contain the original prompt. A slash command can fail if the agent
   replaces the prompt with its expansion.
 
@@ -36,8 +36,9 @@ Windows is not supported.
 
 ### Background requests
 
-Neither tested CLI sends background requests in headless mode. The rules for title requests are tested
-with synthetic requests only.
+Neither tested CLI sent background requests in headless mode. Both can ask for a title in a terminal.
+The built-in rules recognize the shape of the last user message. A new template may require a profile
+update.
 
 [Isolation and security](isolation.md#known-limits) lists the limits of the isolation.
 

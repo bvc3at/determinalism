@@ -12,11 +12,13 @@ export const codexProfile: AgentProfile = {
   rejectStatus: 400,
   callIdPrefix: "call_det_",
   background: [
-    // Sent by the TUI. `codex exec` does not send it.
+    // Sent by the TUI. `codex exec` does not send it. It is the second user message, after the
+    // environment, and it quotes the prompt after its first line.
     {
       name: "title",
-      textIncludes: "Generate a concise, single-line task title",
-      reply: "Scripted session",
+      matches: ({ lastUserText }) =>
+        /^Generate a concise, single-line task title[^\n]*\n\nUser prompt:\n/.test(lastUserText),
+      reply: JSON.stringify({ title: "Scripted session" }),
     },
   ],
 
@@ -37,9 +39,8 @@ export const codexProfile: AgentProfile = {
     }
   },
 
-  async prepare({ modelUrl, apiKey, home, workspace, scratch, prompt, extraArgs }) {
+  async configure({ modelUrl, apiKey, home, workspace }) {
     const codexHome = join(home, ".codex");
-    const lastMessage = join(scratch, "last-message.txt");
     await mkdir(codexHome, { recursive: true });
     // JSON strings are valid TOML basic strings.
     await writeFile(
@@ -53,6 +54,9 @@ export const codexProfile: AgentProfile = {
         "check_for_update_on_startup = false",
         "[analytics]",
         "enabled = false",
+        "[features]",
+        // The TUI would start a server that keeps running after the TUI ends.
+        "daemon_auto_start = false",
         "[model_providers.determinalism]",
         'name = "determinalism"',
         `base_url = ${JSON.stringify(`${modelUrl}/v1`)}`,
@@ -64,6 +68,14 @@ export const codexProfile: AgentProfile = {
       ].join("\n"),
     );
     return {
+      env: { CODEX_HOME: codexHome, [API_KEY_VARIABLE]: apiKey },
+      transcripts: join(codexHome, "sessions"),
+    };
+  },
+
+  headless({ prompt, scratch, extraArgs }) {
+    const lastMessage = join(scratch, "last-message.txt");
+    return {
       args: [
         "exec",
         "--skip-git-repo-check",
@@ -73,8 +85,6 @@ export const codexProfile: AgentProfile = {
         "--",
         prompt,
       ],
-      env: { CODEX_HOME: codexHome, [API_KEY_VARIABLE]: apiKey },
-      transcripts: join(codexHome, "sessions"),
       finalMessage: () => readFile(lastMessage, "utf8").catch(() => undefined),
     };
   },

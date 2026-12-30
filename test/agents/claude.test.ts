@@ -57,3 +57,14 @@ test("real Claude Code writes moon.md and persists its transcript", async (t) =>
   assert.equal(blocks.find((block) => block.type === "tool_result")?.tool_use_id, "toolu_moon");
   assert.equal(blocks.findLast((block) => block.type === "text")?.text, "MOON-RE-ENABLED");
 });
+
+test("the scripted tools stay allowed when the caller excludes the user settings", async (t) => {
+  const result = await claude.run({
+    model: scenario([write("moon.md", CONTENT), reply("DONE")]),
+    prompt: "Write the note",
+    args: ["--setting-sources", "project"],
+  });
+  t.after(() => rm(result.artifacts.dir, { recursive: true, force: true }));
+  assert.deepEqual(result.issues, []);
+  assert.equal(readFileSync(join(result.artifacts.workspace, "moon.md"), "utf8"), CONTENT);
+});

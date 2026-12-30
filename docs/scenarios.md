@@ -42,7 +42,8 @@ Every tool step accepts these options:
 ## Background requests
 
 An agent can send requests next to the conversation, for example to generate a title. The library knows
-the title requests of the supported agents. To accept others, pass rules in the
+the title requests of the supported agents. It checks the structure of the last user message and
+excludes requests with tool results. To accept other background requests, pass rules in the
 [`background` option](runs.md#options) of a run.
 
 A rule is `{ name, textIncludes, reply }`. It accepts a request that offers no tools and contains

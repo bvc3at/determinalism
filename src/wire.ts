@@ -17,6 +17,8 @@ export interface ModelRequest {
   text: string;
   /** User text added after the last model output. */
   newUserText: string;
+  /** Text of the last message. Empty when somebody other than the user sent it. */
+  lastUserText: string;
   /**
    * Tool results added after the last model output. Results of earlier calls and earlier turns
    * stay in the history before that output, so they never appear here.
@@ -42,6 +44,7 @@ export function parseResponsesRequest(body: unknown): ModelRequest | undefined {
       ...items.filter((item) => !isModelOutput(item)).map((item) => item.content),
     ]),
     newUserText: joinText(recent.filter((item) => item.role === "user").map((item) => item.content)),
+    lastUserText: lastUserTextOf(items),
     toolResults: recent
       .filter((item) => String(item.type).endsWith("_output"))
       .map((item) => ({
@@ -66,6 +69,7 @@ export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
       ...messages.filter((message) => message.role !== "assistant").map((message) => message.content),
     ]),
     newUserText: joinText(recentUser.map((message) => message.content)),
+    lastUserText: lastUserTextOf(messages),
     toolResults: recentUser
       .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
       .filter((block): block is Json => isObject(block) && block.type === "tool_result")
@@ -76,6 +80,11 @@ export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
         isRunning: false,
       })),
   };
+}
+
+function lastUserTextOf(messages: readonly Json[]): string {
+  const last = messages.at(-1);
+  return last?.role === "user" ? textOf(last.content) : "";
 }
 
 /** An ID that is not a string becomes "", which no scripted call ID equals. */

@@ -5,22 +5,26 @@ import { SetupError } from "./errors.ts";
 import type { JournalRecord } from "./model.ts";
 
 /** Files saved outside the sandbox. They stay after cleanup, and the caller owns them. */
-export interface Artifacts {
+export interface SessionArtifacts {
   dir: string;
   /** Machine-readable summary of the run. */
   report: string;
   /** Every request that reached the model server. */
   journal: string;
-  stdout: string;
-  stderr: string;
   /** Copy of the workspace as the agent left it. */
   workspace: string;
   /** Copies of the transcripts that the agent wrote. */
   transcripts: string[];
 }
 
+/** The files of a run that the library started itself. */
+export interface Artifacts extends SessionArtifacts {
+  stdout: string;
+  stderr: string;
+}
+
 /** Creates the artifact directory. An existing directory must be empty, so runs never mix. */
-export async function createArtifacts(requested: string | undefined): Promise<Artifacts> {
+export async function createArtifacts(requested: string | undefined): Promise<SessionArtifacts> {
   let dir: string;
   if (requested === undefined) {
     dir = await mkdtemp(join(tmpdir(), "determinalism-artifacts-"));
@@ -41,8 +45,6 @@ export async function createArtifacts(requested: string | undefined): Promise<Ar
     dir,
     report: join(dir, "report.json"),
     journal: join(dir, "journal.json"),
-    stdout: join(dir, "stdout.log"),
-    stderr: join(dir, "stderr.log"),
     workspace: join(dir, "workspace"),
     transcripts: [],
   };
@@ -52,17 +54,19 @@ export interface ArtifactSources {
   workspace: string;
   transcripts: string;
   journal: readonly JournalRecord[];
-  stdout: string;
-  stderr: string;
+  /** More text files to write, by path. */
+  files?: Readonly<Record<string, string>>;
 }
 
 /** Saves everything it can. Returns the errors, so one bad file does not hide the others. */
-export async function saveArtifacts(artifacts: Artifacts, sources: ArtifactSources): Promise<Error[]> {
+export async function saveArtifacts(
+  artifacts: SessionArtifacts,
+  sources: ArtifactSources,
+): Promise<Error[]> {
   const transcripts = join(artifacts.dir, "transcripts");
   const results = await Promise.allSettled([
     writeFile(artifacts.journal, `${JSON.stringify(sources.journal, null, 2)}\n`),
-    writeFile(artifacts.stdout, sources.stdout),
-    writeFile(artifacts.stderr, sources.stderr),
+    ...Object.entries(sources.files ?? {}).map(([file, content]) => writeFile(file, content)),
     copyTree(sources.workspace, artifacts.workspace),
     copyTree(sources.transcripts, transcripts),
   ]);
