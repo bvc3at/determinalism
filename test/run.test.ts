@@ -1,0 +1,180 @@
+// Exercises the public API with a scripted agent, so it needs no agent CLI.
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  codex,
+  reply,
+  RunError,
+  scenario,
+  shell,
+  type RunOptions,
+  type RunResult,
+} from "determinalism";
+
+const binary = fileURLToPath(new URL("support/scripted-agent.mjs", import.meta.url));
+const model = scenario([shell("printf PROOF", { expect: "PROOF" }), reply("DONE")]);
+
+function options(mode: string, extra: Partial<RunOptions> = {}): RunOptions {
+  return { model, prompt: "Go", binary, env: { SCRIPTED_AGENT: mode }, ...extra };
+}
+
+function cleanUp(t: TestContext, result: RunResult): RunResult {
+  t.after(() => rm(result.artifacts.dir, { recursive: true, force: true }));
+  return result;
+}
+
+async function runFailing(t: TestContext, mode: string, extra?: Partial<RunOptions>): Promise<RunError> {
+  const error = await codex.run(options(mode, extra)).then(
+    () => assert.fail("The run must fail."),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof RunError, String(error));
+  cleanUp(t, error.result);
+  return error;
+}
+
+const codes = ({ result }: RunError) => result.issues.map((issue) => issue.code);
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The runs are independent, so they share the wait for process startup and timeouts.
+describe("headless runs", { concurrency: 4 }, () => {
+  test("a correct run saves its artifacts and removes the sandbox", async (t) => {
+    const result = cleanUp(t, await codex.run(options("correct", { files: { "in/a.txt": "seed" } })));
+    const { artifacts } = result;
+
+    assert.equal(existsSync(result.sandboxRoot), false);
+    assert.equal(readFileSync(join(artifacts.workspace, "in/a.txt"), "utf8"), "seed");
+    assert.equal(artifacts.transcripts.length, 1);
+    assert.match(readFileSync(artifacts.transcripts[0]!, "utf8"), /"mode":"correct"/);
+    assert.equal(JSON.parse(readFileSync(artifacts.journal, "utf8")).length, 2);
+    const report = JSON.parse(readFileSync(artifacts.report, "utf8"));
+    assert.equal(report.ok, true);
+    assert.equal(report.version, "scripted-agent 1.0.0");
+    assert.equal(report.networkIsolation, "proxy-environment");
+  });
+
+  test("the agent sees an allowlisted environment", async (t) => {
+    process.env.DETERMINALISM_TEST_SECRET = "must-not-leak";
+    t.after(() => delete process.env.DETERMINALISM_TEST_SECRET);
+    const result = cleanUp(t, await codex.run(options("correct")));
+    const environment: Record<string, string> = JSON.parse(
+      readFileSync(join(result.artifacts.workspace, "environment.json"), "utf8"),
+    );
+
+    assert.equal(environment.PATH, process.env.PATH);
+    assert.doesNotMatch(JSON.stringify(environment), /must-not-leak/);
+    // Every directory variable points into the sandbox.
+    const directories = Object.keys(environment).filter((name) => name.startsWith("XDG_"));
+    assert.equal(directories.length, 5);
+    for (const name of ["HOME", "TMPDIR", "CODEX_HOME", ...directories]) {
+      assert.ok(environment[name]?.startsWith(result.sandboxRoot), `${name}=${environment[name]}`);
+    }
+    const allowed =
+      /^(PATH|HOME|TMPDIR|XDG_\w+|SHELL|LANG|TZ|NO_COLOR|GIT_CONFIG_\w+|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|CODEX_HOME|DETERMINALISM_API_KEY|SCRIPTED_AGENT|__CF_USER_TEXT_ENCODING)$/;
+    assert.deepEqual(Object.keys(environment).filter((name) => !allowed.test(name)), []);
+  });
+
+  const failures: [string, string, string[]][] = [
+    ["a skipped step", "stops-early", ["missing-step"]],
+    ["a repeated request", "duplicate", ["duplicate-step", "exit", "missing-step"]],
+    ["an unknown request", "stranger", ["unexpected-request", "exit", "missing-step", "missing-step"]],
+    ["a wrong call ID", "wrong-id", ["wrong-call-id", "exit", "missing-step"]],
+    ["a wrong tool result", "wrong-output", ["unexpected-result", "exit", "missing-step"]],
+    ["a non-zero exit code", "fails-late", ["exit"]],
+    ["a wrong final message", "wrong-message", ["final-message"]],
+  ];
+  for (const [name, mode, expected] of failures) {
+    test(`${name} fails the run and keeps the evidence`, async (t) => {
+      const error = await runFailing(t, mode);
+      assert.deepEqual(codes(error), expected);
+      const { result } = error;
+      assert.equal(existsSync(result.sandboxRoot), false);
+      for (const { code, message } of result.issues) assert.ok(error.message.includes(`[${code}] ${message}`));
+      assert.ok(error.message.includes(result.artifacts.dir));
+      const report = JSON.parse(readFileSync(result.artifacts.report, "utf8"));
+      assert.equal(report.ok, false);
+      assert.deepEqual(report.issues, result.issues);
+      assert.match(readFileSync(result.artifacts.transcripts[0]!, "utf8"), new RegExp(`"mode":"${mode}"`));
+    });
+  }
+
+  test("a wrong call ID is named in the diagnostics", async (t) => {
+    const { message } = await runFailing(t, "wrong-id");
+    assert.match(message, /returns a result for "call_other" instead of the current call "call_det_1"/);
+    assert.match(message, /model error 400/);
+  });
+
+  test("a known background request is accepted but not required", async (t) => {
+    const { journal } = cleanUp(t, await codex.run(options("background")));
+    assert.deepEqual(
+      journal.map(({ outcome }) => outcome.kind),
+      ["background", "step", "step"],
+    );
+  });
+
+  test("a hanging agent is stopped together with its detached command", async (t) => {
+    const started = performance.now();
+    const error = await runFailing(t, "hang", { timeoutMs: 1_000 });
+    assert.ok(performance.now() - started < 15_000);
+    assert.deepEqual(codes(error), ["timeout", "missing-step", "missing-step"]);
+    assert.equal(error.result.timedOut, true);
+    assert.equal(error.result.signal, "SIGKILL");
+    assert.equal(existsSync(error.result.sandboxRoot), false);
+    const pids: number[] = JSON.parse(
+      readFileSync(join(error.result.artifacts.workspace, "pids.json"), "utf8"),
+    );
+    assert.equal(pids.length, 2);
+    assert.deepEqual(pids.filter(isAlive), []);
+  });
+
+  test("a process left behind by a successful run is stopped", async (t) => {
+    const result = cleanUp(t, await codex.run(options("leaves-process")));
+    const [pid] = JSON.parse(readFileSync(join(result.artifacts.workspace, "pids.json"), "utf8"));
+    assert.equal(typeof pid, "number");
+    assert.equal(isAlive(pid), false);
+  });
+
+  test("parallel runs of one scenario do not share state", async (t) => {
+    const modes = ["correct", "wrong-id", "background", "duplicate", "correct", "wrong-output"];
+    const settled = await Promise.allSettled(modes.map((mode) => codex.run(options(mode))));
+    const results = settled.map((outcome) =>
+      outcome.status === "fulfilled" ? outcome.value : (outcome.reason as RunError).result,
+    );
+    results.forEach((result) => cleanUp(t, result));
+
+    assert.deepEqual(
+      results.map(({ issues }) => issues[0]?.code),
+      [undefined, "wrong-call-id", undefined, "duplicate-step", undefined, "unexpected-result"],
+    );
+    assert.equal(new Set(results.map(({ sandboxRoot }) => sandboxRoot)).size, modes.length);
+    assert.equal(new Set(results.map(({ artifacts }) => artifacts.dir)).size, modes.length);
+    results.forEach(({ artifacts }, index) => {
+      assert.match(readFileSync(artifacts.transcripts[0]!, "utf8"), new RegExp(`"mode":"${modes[index]}"`));
+    });
+  });
+
+  test("artifacts go to a requested empty directory", async (t) => {
+    const artifactsDir = await mkdtemp(join(tmpdir(), "determinalism-test-"));
+    t.after(() => rm(artifactsDir, { recursive: true, force: true }));
+    const { artifacts } = await codex.run(options("correct", { artifactsDir }));
+    assert.equal(artifacts.dir, artifactsDir);
+
+    // A second run must not overwrite the first one.
+    const before = await readFile(artifacts.report, "utf8");
+    await assert.rejects(codex.run(options("correct", { artifactsDir })), /is not empty/);
+    assert.equal(await readFile(artifacts.report, "utf8"), before);
+  });
+});
