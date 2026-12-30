@@ -81,8 +81,9 @@ set -eu
 finish() {
   # kill-server returns before the agent has exited. So close the agent first and wait for tmux to end.
   kill -HUP -- "-$(tmux display-message -p '#{pane_pid}')" || true
-  for _ in $(seq 50); do tmux has-session 2>/dev/null || return 0; sleep 0.1; done
-  tmux kill-server
+  deadline=$((SECONDS + 8))
+  while [ "$SECONDS" -lt "$deadline" ] && tmux has-session 2>/dev/null; do sleep 0.1; done
+  tmux kill-server 2>/dev/null || true
 }
 trap finish EXIT
 tmux new-session -d -x 150 -y 45 -c "$DETERMINALISM_WORKSPACE" 'exec "$DETERMINALISM_COMMAND"'
