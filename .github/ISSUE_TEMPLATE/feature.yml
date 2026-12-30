@@ -1,0 +1,21 @@
+name: Feature request
+description: Something that you cannot test today
+labels: [enhancement]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What do you want to test?
+      description: Describe the program under test and what it does with the agent.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: What have you tried?
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How could it look?
+      description: For example, a scenario or a call that does not work yet.
+      render: ts

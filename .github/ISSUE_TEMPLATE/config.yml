@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/bvc3at/determinalism/security/advisories/new
+    about: Report security problems in private, not in an issue.
+  - name: Troubleshooting
+    url: https://github.com/bvc3at/determinalism/blob/main/docs/troubleshooting.md
+    about: What each issue code means and how to find the cause.
