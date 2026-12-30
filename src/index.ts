@@ -1,3 +1,4 @@
+import { claudeProfile } from "./agents/claude.ts";
 import { codexProfile } from "./agents/codex.ts";
 import type { AgentProfile } from "./agents/profile.ts";
 import { runHeadless, type RunOptions, type RunResult } from "./run.ts";
@@ -13,6 +14,8 @@ function agent(profile: AgentProfile): Agent {
 
 /** OpenAI Codex, through `codex exec`. */
 export const codex: Agent = agent(codexProfile);
+/** Claude Code, through `claude --print`. */
+export const claude: Agent = agent(claudeProfile);
 
 export { read, reply, scenario, shell, tool, write } from "./scenario.ts";
 export { SetupError } from "./errors.ts";
