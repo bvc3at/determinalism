@@ -120,11 +120,11 @@ The library checks the model requests, their tool results and the credentials. I
 agent ended, what was on its screen, or whether a hook ran. Check that in your program.
 
 Stop the agent and its terminal before the session ends, and wait until they have exited. An agent needs
-time to exit after the signal, and more on a busy machine. The library waits for 2 seconds. A process that
-still works in the sandbox after that, or a tmux server that still runs in the private directory, fails the
-session with a `cleanup` issue. The library names it and does not stop it. `determinalism with` stops only
-the process group and the child processes of its command. The command runs in its own session and cannot
-open `/dev/tty`.
+time to exit after the signal, and more on a busy machine. The library gives the processes in the sandbox
+up to 2 seconds to exit, and then looks for a tmux server in the private directory. A process or a server
+that still runs fails the session with a `cleanup` issue. The library names it and does not stop it.
+`determinalism with` stops only the process group and the child processes of its command. The command runs
+in its own session and cannot open `/dev/tty`.
 
 The session saves the [common artifacts](runs.md#saved-files) and live events in `events.jsonl`.
 The external owner handles the agent's stdout and stderr. Keep the saved files for diagnosis or remove
