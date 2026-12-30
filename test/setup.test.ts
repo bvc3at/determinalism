@@ -1,9 +1,9 @@
 // Changes TMPDIR of the test process, so it must not share a file with other runs.
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   claude,
@@ -18,12 +18,11 @@ import {
 } from "determinalism";
 
 const binary = fileURLToPath(new URL("support/scripted-agent.mjs", import.meta.url));
+const model = scenario([shell("true"), reply("DONE")]);
 
-test("setup errors name the problem and leave nothing behind", async (t) => {
+/** Points TMPDIR to a new directory, so a test sees everything that a run leaves behind. */
+async function useTemporary(t: TestContext): Promise<string> {
   const temporary = await mkdtemp(join(tmpdir(), "determinalism-test-"));
-  const notExecutable = join(temporary, "plain.txt");
-  await writeFile(notExecutable, "");
-  const model = scenario([shell("true"), reply("DONE")]);
   const original = process.env.TMPDIR;
   process.env.TMPDIR = temporary;
   t.after(async () => {
@@ -31,6 +30,13 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
     else process.env.TMPDIR = original;
     await rm(temporary, { recursive: true, force: true });
   });
+  return temporary;
+}
+
+test("setup errors name the problem and leave nothing behind", async (t) => {
+  const temporary = await useTemporary(t);
+  const notExecutable = join(temporary, "plain.txt");
+  await writeFile(notExecutable, "");
 
   const cases: [Partial<RunOptions>, RegExp, Agent?][] = [
     [{ binary: "determinalism-no-such-agent" }, /Cannot find the executable "determinalism-no-such-agent"/],
@@ -60,3 +66,29 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
   }
   assert.deepEqual(await readdir(temporary), ["plain.txt"]);
 });
+
+test("a failed version check stops the processes that it started", async (t) => {
+  const temporary = await useTemporary(t);
+  const pidFile = join(temporary, "pid.txt");
+  const env = { SCRIPTED_AGENT: "broken-version", SCRIPTED_AGENT_PID_FILE: pidFile };
+  const run = codex.run({ model, prompt: "Go", binary, env });
+  const error = await run.catch((reason: unknown) => reason);
+  const pid = Number(await readFile(pidFile, "utf8"));
+  assert.ok(pid > 0);
+  const alive = isAlive(pid);
+  if (alive) process.kill(pid, "SIGKILL");
+
+  assert.equal(alive, false);
+  assert.ok(error instanceof SetupError, String(error));
+  assert.match(error.message, /--version" failed: it exited with code 1\.\nno version here$/);
+  assert.deepEqual(await readdir(temporary), ["pid.txt"]);
+});
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}

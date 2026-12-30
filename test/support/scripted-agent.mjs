@@ -5,12 +5,20 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+const mode = process.env.SCRIPTED_AGENT ?? "correct";
+
 if (process.argv.includes("--version")) {
+  if (mode === "broken-version") {
+    const command = "setInterval(() => {}, 1000)";
+    const child = spawn(process.execPath, ["-e", command], { detached: true, stdio: "ignore" });
+    writeFileSync(process.env.SCRIPTED_AGENT_PID_FILE, String(child.pid));
+    console.error("no version here");
+    process.exit(1);
+  }
   console.log("scripted-agent 1.0.0");
   process.exit(0);
 }
 
-const mode = process.env.SCRIPTED_AGENT ?? "correct";
 const config = readFileSync(join(process.env.CODEX_HOME, "config.toml"), "utf8");
 const endpoint = `${/^base_url = "(.+)"$/m.exec(config)[1]}/responses`;
 const prompt = process.argv.at(-1);

@@ -110,7 +110,7 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
         }),
       );
       const env = { ...sandbox.env, ...launch.env, ...options.env };
-      const version = await readVersion(binary, sandbox.workspace, env);
+      const version = await readVersion(binary, sandbox.workspace, env, sandbox.root);
       const artifacts = await prepare(
         "create the artifact directory",
         createArtifacts(options.artifactsDir),

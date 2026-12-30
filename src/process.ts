@@ -14,6 +14,7 @@ const TERMINATE_GRACE_MS = 2_000;
 const DRAIN_MS = 2_000;
 /** Time limit for the system tools that list processes. */
 const LIST_TIMEOUT_MS = 5_000;
+const VERSION_TIMEOUT_MS = 15_000;
 
 export interface ProcessOptions {
   command: string;
@@ -156,23 +157,31 @@ export async function resolveExecutable(nameOrPath: string): Promise<string> {
   );
 }
 
-/** Runs `command --version` and returns its trimmed output. */
+/** Runs `command --version` and returns its trimmed output. Stops everything it started. */
 export async function readVersion(
   command: string,
   cwd: string,
   env: Readonly<Record<string, string>>,
+  sandboxRoot: string,
 ): Promise<string> {
-  try {
-    const { stdout } = await run(command, ["--version"], {
-      cwd,
-      env,
-      timeout: 15_000,
-      killSignal: "SIGKILL",
-    });
-    return stdout.trim();
-  } catch (error) {
-    throw new SetupError(`"${command} --version" failed: ${(error as Error).message}`);
-  }
+  const { exitCode, signal, timedOut, stdout, stderr } = await runProcess({
+    command,
+    args: ["--version"],
+    cwd,
+    env,
+    timeoutMs: VERSION_TIMEOUT_MS,
+    sandboxRoot,
+  });
+  if (!timedOut && exitCode === 0) return stdout.trim();
+  const reason = timedOut
+    ? `it did not exit within ${VERSION_TIMEOUT_MS} ms`
+    : signal
+      ? `it was stopped by ${signal}`
+      : `it exited with code ${exitCode}`;
+  const details = stderr.trim();
+  throw new SetupError(
+    `"${command} --version" failed: ${reason}.${details === "" ? "" : `\n${details}`}`,
+  );
 }
 
 interface ProcessInfo {
