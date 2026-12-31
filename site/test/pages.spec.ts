@@ -26,6 +26,20 @@ function watch(page: Page, origin: string): string[] {
   return problems;
 }
 
+/**
+ * Code blocks that scroll, but not with the keyboard. Expressive Code fixes them with a script that waits until
+ * the page is idle, some time after the load event.
+ */
+function unreachableCode(page: Page): Promise<string[]> {
+  return page
+    .locator(".expressive-code pre:not([tabindex])")
+    .evaluateAll((blocks) =>
+      blocks
+        .filter((block) => block.scrollWidth > block.clientWidth)
+        .map((block) => block.textContent.slice(0, 60)),
+    );
+}
+
 for (const path of pages) {
   test.describe(`/${path}`, () => {
     for (const colorScheme of ["light", "dark"] as const) {
@@ -43,6 +57,7 @@ for (const path of pages) {
         await page.goto(path);
         await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
         await expect(page.locator("h1")).toHaveCount(1);
+        await expect.poll(() => unreachableCode(page)).toEqual([]);
 
         // The search button of Starlight shows the shortcut "Ctrl K", which is not part of its name.
         // Its code blocks are regions without a name when they scroll.
