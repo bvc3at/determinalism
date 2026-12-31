@@ -9,11 +9,13 @@ updates:
       development:
         dependency-type: development
 
-  # New versions of the agents. The tests with real agents show whether they still work.
+  # New versions of the agents. The tests with real agents show whether they still work, and then
+  # workflows/agent-updates.yml merges them. Users update their agents at once, so there is no cooldown.
+  # Without the exclusion, Dependabot waits 3 days.
   - package-ecosystem: npm
     directory: /dev/agents
     schedule: { interval: weekly }
-    cooldown: { default-days: 7 }
+    cooldown: { exclude: ["*"] } # zizmor: ignore[dependabot-cooldown]
     commit-message: { prefix: test, include: scope }
 
   # The Docker image of the browser follows the version of @playwright/test.

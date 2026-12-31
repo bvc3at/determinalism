@@ -10,6 +10,8 @@
 | macOS | 15, arm64 | 26, x86_64 |
 | Linux | Ubuntu 24.04, x86_64 | Debian 12 in a container, x86_64 |
 
+Dependabot looks for new agent versions every week. An update is merged automatically when all checks pass.
+
 Other versions may work. If an update changes the requests or tool results so they no longer match the
 scenario, the run fails with an [issue](troubleshooting.md). A change to a transcript format or hook
 event can leave the model exchange unchanged. [Test those effects](runs.md#what-your-test-checks)

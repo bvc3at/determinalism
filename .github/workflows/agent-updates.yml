@@ -1,0 +1,31 @@
+name: Agent updates
+
+# Merges a new version of an agent from Dependabot when all required checks pass, including the tests with
+# real agents. If a check fails, the pull request stays open.
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  merge:
+    name: Merge when green
+    # Dependabot puts the directory into the name of the branch. Other updates are merged by hand.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      startsWith(github.head_ref, 'dependabot/npm_and_yarn/dev/agents/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Both are necessary to enable auto-merge.
+      contents: write
+      pull-requests: write
+    steps:
+      # By default, the description with all release notes would become the commit message.
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.html_url }}
+        run: >-
+          gh pr merge "$PULL_REQUEST" --auto --squash
+          --body "Merged automatically after the tests with real agents passed."

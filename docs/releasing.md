@@ -5,6 +5,8 @@ The commit messages since the last release decide the next version and fill the 
 ## Publish a version
 
 1. On an up-to-date `main` with green CI and no local changes, preview the changes with `just changelog`.
+   GitHub does not start CI on `main` after an automatic merge of an agent update. If the last commit is one,
+   run `gh workflow run ci.yml --ref main` first.
 2. Run `just release 0.2.0` with the new version. It updates `package.json` and
    `docs/CHANGELOG.md`, commits, and creates the tag `v0.2.0`. It pushes nothing.
 3. Read the commit. Then push it together with the tag: `git push --atomic origin main v0.2.0`.
