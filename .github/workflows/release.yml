@@ -62,7 +62,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
           registry-url: https://registry.npmjs.org
-      # The first version is published by hand, and a failed run can be repeated.
+      # A run can be repeated after its version is public.
       - name: Stage the package, unless this version is already public
         run: |
           if npm view "determinalism@${GITHUB_REF_NAME#v}" version; then exit 0; fi

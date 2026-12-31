@@ -60,17 +60,10 @@ codex run failed (codex-cli 0.180.0):
 ## Installation
 
 You need Node.js 22.18 or later on macOS or Linux, and the agent CLIs that you want to run: `codex`,
-`claude`, or both. The package is not on npm yet. Build it from a checkout:
+`claude`, or both.
 
 ```sh
-npm ci
-npm pack
-```
-
-Then install the tarball in your project:
-
-```sh
-npm install --save-dev /path/to/determinalism-0.1.0.tgz
+npm install --save-dev determinalism
 ```
 
 ## Documentation
