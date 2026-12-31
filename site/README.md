@@ -26,6 +26,12 @@ because Astro needs a newer Node.js than the library.
   [`docs/external.md`](../docs/external.md).
 - **Logo.** The icon and the preview image for links are made from [`docs/assets/`](../docs/assets).
 
+## Dependencies
+
+`overrides` in `package.json` gives SVGO, which comes with Astro, newer versions of `css-select` and `css-what`,
+because the versions that it asks for have known vulnerabilities. Remove the entry when SVGO asks for
+`css-what` 8.1 or later.
+
 ## Publishing
 
 The [Site workflow](../.github/workflows/site.yml) publishes the site together with a release, so it always
