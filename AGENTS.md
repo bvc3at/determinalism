@@ -14,9 +14,11 @@ between the modules.
 | `just check` | Everything that CI checks without an agent CLI. Run it before you finish |
 | `just fmt` | Format the code and fix lint findings |
 | `just test-offline` | Tests that need no agent CLI |
-| `just test` | All tests. Needs `codex` and `claude` on `PATH` |
+| `just test` | All tests. Needs `codex`, `claude` and `tmux` on `PATH` |
 | `just test-pinned` | All tests with the agent versions that CI uses |
 | `just test-package` | Install the packed package in an empty project and use it |
+| `just site` | Show the website while you write |
+| `just test-site` | Build the website and test it with a browser. Needs Docker |
 
 Run one test file with `npm run build && node --test test/run.test.ts`. Tests import the built package from
 `dist/`, so build after each change in `src/`.
@@ -33,12 +35,13 @@ Run one test file with `npm run build && node --test test/run.test.ts`. Tests im
 | `package.json`, `tsconfig*.json`, the first example in `README.md` | `just test-package` |
 | `.github/`, `.config/` | `just lint` |
 | Documentation | `just lint`, and `just links` if you changed links |
+| `site/`, or a new page in `docs/` | `just lint` and `just test-site` |
 
 ## Code
 
 - TypeScript with erasable syntax only, because Node.js runs the tests without a build step.
 - Formatting and lint rules are in `biome.json`. Do not format by hand.
-- A new runtime dependency needs a good reason. The package has only one.
+- A new runtime dependency needs a good reason. The terminal driver is optional for consumers.
 - Public types must not need `@types/node`. `just test-package` checks this.
 - Comments explain why, not what. Name the behavior of the CLI or the system that makes the code necessary.
 - Error messages name the problem and, if possible, the solution. They are part of the product.
@@ -55,6 +58,8 @@ Run one test file with `npm run build && node --test test/run.test.ts`. Tests im
 ## Documentation
 
 - Change the documentation in the same commit as the behavior. `docs/README.md` lists the pages.
+- The website shows the pages of `docs/`. [site/README.md](site/README.md) explains how. Add a new page to the
+  sidebar in `site/astro.config.ts`.
 - Write short sentences in plain English. State limits openly, and claim only what a test or a run showed.
 - Record a choice that is expensive to change in `docs/decisions/`.
 - `docs/CHANGELOG.md` is generated. Do not edit it.

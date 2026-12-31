@@ -1,0 +1,133 @@
+# External sessions
+
+Use this mode when a test script or an application under test owns the agent and its terminal. The
+scenario stays the same. The library prepares the model and the isolated environment, and checks the
+model exchange. Your program starts the agent, sends the prompt, and stops the agent.
+
+## From TypeScript
+
+```ts
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { claude, reply, scenario, write } from "determinalism";
+
+const model = scenario([write("moon.md", "Full moon\n"), reply("DONE")]);
+const session = await claude.open({ model, prompt: "Write the note" });
+try {
+  const { command, args, cwd, env } = session.launch;
+  // Any way to start the agent works. Here it runs once in print mode.
+  const agent = spawn(command, [...args, "--print", "Write the note"], { cwd, env, stdio: "ignore" });
+  const [exitCode] = await once(agent, "exit");
+  await session.finish();
+  assert.equal(exitCode, 0);
+} finally {
+  await session.close();
+}
+```
+
+`open()` starts no agent, except for reading its version. It takes the options of `run()` without
+`timeoutMs`. `prompt` is the message that the library waits for. Nothing sends it for you.
+
+| Member | Meaning |
+| --- | --- |
+| `launch` | `command`, `args`, `cwd` and `env` for the agent. `args` has only your own `args`. The agent needs no others, because its configuration is in the isolated home |
+| `workspace`, `version` | The directory of the agent, and the output of its `--version` |
+| `modelUrl`, `apiKey` | Address of the model server on `127.0.0.1`, and the dummy key for it |
+| `journal()` | The requests so far. `outcome` tells which step answered each one |
+| `artifacts` | Paths of the saved files. `artifacts.events` is written during the session |
+| `finish()` | Checks the exchange, saves the files and cleans up. Throws a `SessionError` with a `result` when a check failed |
+| `close()` | Does the same without throwing for a failed check. Safe in `finally`, also after `finish()` |
+
+Use `env` as the whole environment. Merging it with `process.env` undoes the isolation. Add `TERM` when
+the agent runs in a terminal that does not set it. The model server runs in your process, so a call that
+blocks it, such as `spawnSync()`, also blocks the agent.
+
+## Model only
+
+`openModel()` returns the same session without `launch` and `version`. It needs no agent CLI, so a test
+of an HTTP client can use the protocol alone. It takes `model`, `prompt`, `files`, `background` and
+`artifactsDir`. The client sends POST requests in the protocol of the agent to `/v1/responses` (Codex) or
+`/v1/messages` (Claude Code) below `modelUrl`, with `apiKey` as `Authorization: Bearer` or `x-api-key`. The
+first request contains the prompt. A request for a step must offer tools, including the one that the step
+calls. A request without tools can match only a title rule or a `background` rule. In a shell script, the
+address and the key are `$DETERMINALISM_MODEL_URL` and `$DETERMINALISM_API_KEY`.
+
+## From the command line
+
+Save the JSON form of the same scenario as `moon.json`. This is the output of `JSON.stringify(model)`.
+
+```json
+{
+  "steps": [
+    { "type": "write", "path": "moon.md", "content": "Full moon\n" },
+    { "type": "reply", "text": "DONE" }
+  ]
+}
+```
+
+With the script below in `test.sh`, run the command from the directory containing both files.
+
+```sh
+npx determinalism with --agent claude --scenario moon.json --prompt "Write the note" -- bash test.sh
+```
+
+```bash
+# test.sh
+set -eu
+: "${DETERMINALISM_WORKSPACE:?Start this script with determinalism}"
+: "${TMUX_TMPDIR:?A private tmux directory is required}"
+[ -z "${TMUX:-}" ] || exit 1
+finish() {
+  # kill-server can return while the agent is still running. Signal the pane's process group first.
+  agent=$(tmux display-message -p -t agent '#{pane_pid}' 2>/dev/null) || true
+  if [ -n "$agent" ]; then kill -HUP -- "-$agent" || true; fi
+  deadline=$((SECONDS + 8))
+  while [ "$SECONDS" -lt "$deadline" ] && tmux has-session 2>/dev/null; do sleep 0.1; done
+  tmux kill-server 2>/dev/null || true
+}
+trap finish EXIT
+tmux -f /dev/null new-session -d -s agent -x 150 -y 45 \
+  -c "$DETERMINALISM_WORKSPACE" 'exec "$DETERMINALISM_COMMAND"'
+until tmux capture-pane -p | grep -q "for shortcuts"; do sleep 0.1; done
+tmux send-keys -l "$DETERMINALISM_PROMPT"
+until tmux capture-pane -p | grep -q "$DETERMINALISM_PROMPT"; do sleep 0.1; done
+sleep 0.5
+tmux send-keys Enter
+until tmux capture-pane -p | grep -q "DONE"; do sleep 0.1; done
+```
+
+- **Directories.** The command runs in your current directory, and relative paths in the options start
+  there. The agent must run in `$DETERMINALISM_WORKSPACE`.
+- **Environment.** The command gets the isolated environment, not yours. Only `PATH` and `TERM` are
+  passed on. Add a variable with `--env NAME=value`, or pass the current one with `--env NAME`.
+  `TMUX_TMPDIR` is private to the run, so a plain `tmux` does not reach your own server.
+- **Streams.** Standard input, output and error belong to the command. The tool writes only its result,
+  to standard error.
+- **Live events.** `$DETERMINALISM_EVENTS` gets one JSON line per model request, before the agent
+  receives the response. It has `request`, `method`, `path`, `status`, `outcome` and `toolResults`, and
+  `issue` for a rejected request. The file appears with the first request.
+- **Result.** `report.json` in the artifact directory has `ok` and `issues`, and the exit of your command in
+  `command`. Choose the directory with `--artifacts-dir`.
+- **Exit code.** 0 when the command and every check passed, 1 when one of them failed, and 2 when the
+  command was not started. After a signal, it is 128 plus the number of the signal.
+- **Time limit.** After `--timeout-ms` (120 seconds by default), or when the tool gets SIGINT, SIGTERM or SIGHUP, it passes a signal
+  to the command and its process group, and waits up to 10 seconds. Use a trap to stop your terminal.
+
+`determinalism --help` lists all options and variables. With `--model-only`, no agent CLI is needed.
+
+## Who checks and stops what
+
+The library checks the model requests, their tool results and the credentials. It does not see how your
+agent ended, what was on its screen, or whether a hook ran. Check that in your program.
+
+Stop the agent and its terminal before the session ends, and wait until they have exited. An agent needs
+time to exit after the signal, and more on a busy machine. The library gives the processes in the sandbox
+up to 2 seconds to exit, and then looks for a tmux server in the private directory. A process or a server
+that still runs fails the session with a `cleanup` issue. The library names it and does not stop it.
+`determinalism with` stops only the process group and the child processes of its command. The command runs
+in its own session and cannot open `/dev/tty`.
+
+The session saves the [common artifacts](runs.md#saved-files) and live events in `events.jsonl`.
+The external owner handles the agent's stdout and stderr. Keep the saved files for diagnosis or remove
+the artifact directory when your test finishes.

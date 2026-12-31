@@ -2,7 +2,7 @@
 
 ## Tested versions
 
-| | Tested in CI | Also run by hand |
+| Software | Tested in CI | Also run by hand |
 | --- | --- | --- |
 | Codex | the version in [`dev/agents/package.json`](../dev/agents/package.json) | |
 | Claude Code | the version in [`dev/agents/package.json`](../dev/agents/package.json) | |
@@ -19,10 +19,16 @@ Windows is not supported.
 
 ## Limits of a run
 
-- One prompt and one turn per run. There is no resume, terminal UI, or attachment to an agent that
-  another program started.
+- One prompt and one turn per session. There is no resume. For an [external session](external.md),
+  prepare the environment before starting the agent or its terminal server.
 - The new user message must contain the original prompt. A slash command can fail if the agent
   replaces the prompt with its expansion.
+
+### Terminal sessions
+
+Screen checks depend on how each CLI draws its interface. A layout change can cause a wait to time
+out even when the model exchange succeeds. On busy machines, give `ready()` more time or run fewer
+sessions in parallel. See [Driving the terminal](terminal.md#driving-the-terminal).
 
 ### Codex
 
@@ -36,8 +42,9 @@ Windows is not supported.
 
 ### Background requests
 
-Neither tested CLI sends background requests in headless mode. The rules for title requests are tested
-with synthetic requests only.
+Neither tested CLI sent background requests in headless mode. Both can ask for a title in a terminal.
+The built-in rules recognize the shape of the last user message. A new template may require a profile
+update.
 
 [Isolation and security](isolation.md#known-limits) lists the limits of the isolation.
 
@@ -48,7 +55,7 @@ breaking changes, and the [release notes](https://github.com/bvc3at/determinalis
 
 The public contract is:
 
-- everything that `import "determinalism"` exports, with its types,
+- the exports and types of `determinalism` and `determinalism/terminal`,
 - the issue codes,
 - the names of the saved files, and the fields `ok` and `issues` of `report.json`.
 

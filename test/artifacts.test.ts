@@ -23,8 +23,6 @@ test("an unreadable source is reported, but a missing one is not", { skip }, asy
     workspace: join(locked, "workspace"),
     transcripts: join(root, "missing"),
     journal: [],
-    stdout: "",
-    stderr: "",
   });
   assert.deepEqual(
     errors.map((error) => (error as NodeJS.ErrnoException).code),

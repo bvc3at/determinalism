@@ -47,6 +47,7 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
     [{ timeoutMs: 0 }, /"timeoutMs" must be an integer/],
     [{ timeoutMs: Number.POSITIVE_INFINITY }, /"timeoutMs" must be an integer/],
     [{ prompt: "" }, /"prompt" must not be empty/],
+    [{ args: 5 as never }, /"args" must be a list of strings/],
     [{ files: { "../escape.txt": "" } }, /inside the workspace/],
     [{ model: scenario([write("a.txt", "a"), reply("DONE")]) }, /codex has no native tool for "write"/],
     [{ files: { a: "", "a/b": "" } }, /Cannot create the sandbox: /],

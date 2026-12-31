@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Stands in for `codex exec` in tests of failures that the real CLI does not produce on demand.
-// SCRIPTED_AGENT selects the behavior. The default is a correct run.
+// Stands in for Codex in tests of failures that the real CLI does not produce on demand.
+// SCRIPTED_AGENT selects the behavior. The default is a correct run. SCRIPTED_AGENT_PROMPT replaces the
+// prompt of the `codex exec` command line.
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,8 +22,8 @@ if (process.argv.includes("--version")) {
 
 const config = readFileSync(join(process.env.CODEX_HOME, "config.toml"), "utf8");
 const endpoint = `${/^base_url = "(.+)"$/m.exec(config)[1]}/responses`;
-const prompt = process.argv.at(-1);
-const lastMessage = process.argv[process.argv.indexOf("--output-last-message") + 1];
+const prompt = process.env.SCRIPTED_AGENT_PROMPT ?? process.argv.at(-1);
+const lastMessageFlag = process.argv.indexOf("--output-last-message");
 
 const sessions = join(process.env.CODEX_HOME, "sessions");
 mkdirSync(sessions, { recursive: true });
@@ -63,7 +64,9 @@ if (mode === "blocks-file") {
   rmSync(process.env.SCRIPTED_AGENT_BLOCKED_FILE, { force: true });
   mkdirSync(process.env.SCRIPTED_AGENT_BLOCKED_FILE);
 }
-if (mode === "background") await send([user("Generate a concise, single-line task title")], []);
+if (mode === "background") {
+  await send([user("Generate a concise, single-line task title.\n\nUser prompt:\nGo")], []);
+}
 if (mode === "stranger") await send([user("Who are you?")], []);
 
 const [call] = (await send([user(prompt)])).filter((item) => item.type === "function_call");
@@ -84,5 +87,8 @@ const result = {
 };
 const output = await send([user(prompt), call, result]);
 const text = output.find((item) => item.type === "message").content[0].text;
-writeFileSync(lastMessage, mode === "wrong-message" ? "Something else" : text);
+if (lastMessageFlag !== -1) {
+  const lastMessage = process.argv[lastMessageFlag + 1];
+  writeFileSync(lastMessage, mode === "wrong-message" ? "Something else" : text);
+}
 if (mode === "fails-late") process.exit(3);

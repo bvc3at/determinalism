@@ -1,4 +1,10 @@
-# Determinalism
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/determinalism-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/determinalism-light.svg">
+    <img alt="Determinalism" src="./docs/assets/determinalism-light.svg" width="600">
+  </picture>
+</p>
 
 [![CI](https://github.com/bvc3at/determinalism/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bvc3at/determinalism/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -62,10 +68,17 @@ npm install --save-dev determinalism
 
 ## Documentation
 
+Read it on the [website](https://bvc3at.github.io/determinalism/) or here.
+
 | Page | Content |
 | --- | --- |
+| [Getting started](docs/getting-started.md) | Write a test, break it, and look at the saved files |
 | [Scenarios](docs/scenarios.md) | The steps of the model and what they expect from the agent |
-| [Runs](docs/runs.md) | Run options, checks, errors, and saved files |
+| [Runs](docs/runs.md) | Headless runs, checks, errors, and saved files |
+| [External sessions](docs/external.md) | Start the agent from your own program or shell script |
+| [Terminal sessions](docs/terminal.md) | Send input, check the screen and answer permission prompts |
+| [Command line](docs/cli.md) | Options, variables and exit codes of `determinalism with` |
+| [Continuous integration](docs/ci.md) | Pinned agents and a workflow for GitHub Actions |
 | [Isolation and security](docs/isolation.md) | What a run protects, what it stores, and what it does not protect |
 | [Compatibility](docs/compatibility.md) | Tested agent versions and platforms, known limits, versioning |
 | [Troubleshooting](docs/troubleshooting.md) | What each issue code means and how to find the cause |
@@ -78,8 +91,13 @@ that you would run yourself. [More about isolation](docs/isolation.md)
 
 ## Status
 
-Version 0.1 is headless. It supports `codex exec` and `claude --print`, with one prompt and one turn per
-run. The API can change before 1.0. [Compatibility](docs/compatibility.md) lists the tested versions.
+Use `run()` for a headless Codex or Claude Code process. To drive a real terminal, install the optional
+[`@microsoft/tui-test` driver](docs/terminal.md) and use `openTerminal()` from `determinalism/terminal`.
+If your application starts the agent, use
+[`open()` or `determinalism with`](docs/external.md). To serve just the model, use `openModel()`.
+
+Each session handles one prompt and one turn. The API can change before 1.0.
+[Compatibility](docs/compatibility.md) lists the tested versions.
 
 Report bugs in [Issues](https://github.com/bvc3at/determinalism/issues), and vulnerabilities in
 [private](.github/SECURITY.md).
@@ -88,8 +106,8 @@ Report bugs in [Issues](https://github.com/bvc3at/determinalism/issues), and vul
 
 ```sh
 npm ci
-npm run test:offline  # no agent CLI needed
-npm test              # everything, needs codex and claude on PATH
+npm run test:offline  # needs Bash and curl, no agent CLI
+npm test              # also needs codex, claude and tmux on PATH
 ```
 
 [AGENTS.md](AGENTS.md) has all commands and rules for changes. They apply to people too.

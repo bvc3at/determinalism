@@ -20,13 +20,32 @@ model does. The server plays it to the agent and checks every request. The profi
 Before step 5 starts the agent, every failure is a `SetupError`. After it, failures are collected as issues,
 so one problem does not hide the others.
 
+## External ownership
+
+The headless and [external](external.md) paths share session preparation, verification and cleanup.
+`open()` returns launch parameters to the caller. `openModel()` skips binary lookup and the version
+probe. The caller owns the agent and calls `finish()` to verify the exchange. The CLI observes its
+wrapper command's exit status. Only the wrapper knows how the agent exited.
+
+## Terminal ownership
+
+The [terminal driver](terminal.md) owns the process and connects its input and screen to the test.
+`send()` registers the expected prompt with the model before typing it. The profile handles readiness,
+prompt echo and permission dialogs. The model still verifies tool calls by ID.
+
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
-| `src/index.ts` | The public API. Nothing else is public |
+| `src/index.ts`, `src/agent.ts` | Main entry point and the agent objects shared with the terminal driver |
+| `src/terminal.ts` | Optional `determinalism/terminal` entry point, PTY lifecycle, waits and recordings |
+| `src/launcher.ts` | Replaces the terminal child with the agent using the isolated environment |
+| `src/screen.ts` | Finds the submitted prompt and matches visible output across line wraps |
 | `src/scenario.ts` | Step types, constructors, and validation. Plain data only |
-| `src/run.ts` | The order of a run, its options, its result, and the outcome checks |
+| `src/session.ts` | Shared setup, model verification, evidence and cleanup |
+| `src/run.ts` | Headless process, exit status and final reply |
+| `src/external.ts` | Launch parameters, live events and cleanup checks for externally owned agents |
+| `src/cli.ts` | The `determinalism with` command and the lifetime of its child process |
 | `src/model.ts` | The model server: matches requests to steps, keeps the journal, and explains mismatches |
 | `src/wire.ts` | Parses the bodies of the OpenAI Responses and Anthropic Messages protocols into one shape |
 | `src/agents/profile.ts` | The interface of an agent profile |
@@ -44,8 +63,8 @@ so one problem does not hide the others.
 - Only `src/agents/` contains facts about one CLI, such as flags, file locations, and tool names.
 - Only `src/wire.ts` reads request bodies. Other modules use `ModelRequest`.
 - Only `src/model.ts` uses AIMock. See [decision 2](decisions/0002-loopback-server-in-front-of-aimock.md).
-- All state belongs to one run, so runs can be parallel. The one exception is the list of running agents in
-  `src/process.ts`, which stops them when the calling process exits.
+- Each session has its own scenario state. `src/agent.ts` associates agent objects with profiles.
+  `src/process.ts` tracks active process groups for cleanup when the caller exits.
 - Modules do not import each other in cycles. The linter enforces this.
 
 ## Add an agent
@@ -61,7 +80,7 @@ so one problem does not hide the others.
 
 | Location | Agent | Purpose |
 | --- | --- | --- |
-| `test/*.test.ts` | `test/support/scripted-agent.mjs` | Failures that a real CLI does not produce on demand |
+| `test/*.test.ts` | Scripted CLI and TUI in `test/support/` | Failures that a real CLI does not produce on demand |
 | `test/agents/` | real CLIs | What the library assumes about each CLI |
 | `examples/` | real CLIs | The documented use |
 | `dev/scripts/test-package.ts` | scripted agent | The packed package, its types, and the example of the README |

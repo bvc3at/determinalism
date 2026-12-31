@@ -1,0 +1,511 @@
+// Drives a scripted TUI through the public API, so it needs no agent CLI.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, type TestContext, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { claude, codex, reply, SetupError, scenario, shell } from "determinalism";
+import {
+  openTerminal,
+  ScreenError,
+  type Terminal,
+  TerminalError,
+  type TerminalOptions,
+} from "determinalism/terminal";
+
+const binary = fileURLToPath(new URL("support/scripted-tui.mjs", import.meta.url));
+const model = scenario([shell("printf PROOF", { expect: "PROOF" }), reply("ALL-DONE")]);
+
+async function open(
+  t: TestContext,
+  mode: string,
+  options: Partial<TerminalOptions> = {},
+): Promise<Terminal> {
+  const terminal = await openTerminal(codex, { model, binary, env: { SCRIPTED_TUI: mode }, ...options });
+  t.after(async () => {
+    await terminal.close();
+    await rm(terminal.artifacts.dir, { recursive: true, force: true });
+  });
+  return terminal;
+}
+
+async function screenError(wait: Promise<void>): Promise<ScreenError> {
+  const error = await wait.then(
+    () => assert.fail("The wait must fail."),
+    (reason: unknown) => reason,
+  );
+  assert.ok(error instanceof ScreenError, String(error));
+  return error;
+}
+
+const codes = (issues: readonly { code: string }[]) => issues.map(({ code }) => code);
+const saved = ({ artifacts }: Terminal, name: string) =>
+  JSON.parse(readFileSync(join(artifacts.workspace, name), "utf8"));
+
+/** Checks that a process ended. The system can need a moment to remove it. */
+async function assertGone(pid: number): Promise<void> {
+  assert.ok(Number.isInteger(pid) && pid > 0, String(pid));
+  for (const end = performance.now() + 2_000; performance.now() < end; await delay(25)) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    }
+  }
+  assert.fail(`Process ${pid} is still there.`);
+}
+
+describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
+  test("a correct session saves its evidence and ends the agent", async (t) => {
+    const terminal = await open(t, "correct", { args: ["--one", "two  words", ""] });
+    assert.equal(terminal.version, "scripted-tui 1.0.0");
+    await terminal.ready();
+    await terminal.send("Go");
+    await terminal.expect("ALL-DONE");
+    assert.deepEqual(
+      terminal.journal().map(({ outcome }) => outcome.kind),
+      ["background", "step", "step"],
+    );
+    const result = await terminal.finish();
+    assert.deepEqual([result.issues, result.exitCode, result.timedOut], [[], 0, false]);
+    assert.equal(existsSync(result.sandboxRoot), false);
+    assert.deepEqual(saved(terminal, "arguments.json"), ["--one", "two  words", ""]);
+    assert.match(readFileSync(result.artifacts.screen, "utf8"), /› Go\n\n• ALL-DONE\n/);
+    // The banner has the same words, but not the sign of a reply.
+    assert.match(readFileSync(result.artifacts.recording, "utf8"), /• ALL-DONE/);
+    const report = JSON.parse(readFileSync(result.artifacts.report, "utf8"));
+    assert.deepEqual([report.ok, report.exitCode, report.timedOut], [true, 0, false]);
+    assert.equal(await terminal.close(), await terminal.close());
+    await assert.rejects(terminal.expect("ALL-DONE"), /already ended/);
+  });
+
+  test("only text below the prompt counts as output", async (t) => {
+    // The banner and the status line show ALL-DONE all the time, and so does the prompt.
+    const terminal = await open(t, "correct", {
+      model: scenario([shell("printf PROOF"), reply("Other text")]),
+    });
+    await terminal.expect("An earlier session ended with ALL-DONE");
+    await terminal.send("Say ALL-DONE and\nthen Other things\n!!!");
+    await terminal.expect("Other text");
+    assert.match(await terminal.screen(), /Scripted session ALL-DONE$/);
+    const error = await screenError(terminal.expect("ALL-DONE", { timeoutMs: 300 }));
+    assert.match(error.message, /^The agent did not show "ALL-DONE" within 300 ms\.\nScreen:\n/);
+    assert.match(error.screen, /• Other text/);
+    await screenError(terminal.expect(/Other things/, { timeoutMs: 300 }));
+    await screenError(terminal.expect("!!!", { timeoutMs: 300 }));
+    await terminal.finish();
+  });
+
+  test("the caller's environment does not reach the agent", async (t) => {
+    process.env.DETERMINALISM_TERMINAL_SECRET = "must-not-leak";
+    t.after(() => delete process.env.DETERMINALISM_TERMINAL_SECRET);
+    const terminal = await open(t, "correct", { env: { SCRIPTED_TUI: "correct", CUSTOM: "a b" } });
+    await terminal.send("Go");
+    await terminal.expect("ALL-DONE");
+    const { sandboxRoot, artifacts } = await terminal.finish();
+    const environment = saved(terminal, "environment.json");
+    assert.deepEqual([environment.CUSTOM, environment.TERM], ["a b", "xterm-256color"]);
+    assert.ok(environment.HOME.startsWith(sandboxRoot));
+    assert.doesNotMatch(JSON.stringify(environment), /must-not-leak/);
+    assert.ok(!("NODE_OPTIONS" in environment));
+    assert.ok(!("TMUX" in environment));
+    for (const file of [artifacts.report, artifacts.recording, artifacts.screen]) {
+      assert.doesNotMatch(readFileSync(file, "utf8"), /must-not-leak/);
+    }
+  });
+
+  test("a granted permission lets the agent go on", async (t) => {
+    const terminal = await open(t, "correct", { permissions: "ask" });
+    await terminal.send("Go");
+    await terminal.expect("$ printf PROOF");
+    await terminal.approve();
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+    assert.ok(existsSync(join(terminal.artifacts.workspace, "ran.txt")));
+  });
+
+  test("a denied permission is not a successful session", async (t) => {
+    const terminal = await open(t, "correct", { permissions: "ask" });
+    await terminal.send("Go");
+    await terminal.deny();
+    await terminal.expect("Conversation interrupted");
+    const error = await terminal.finish().catch((reason: unknown) => reason);
+    assert.ok(error instanceof TerminalError, String(error));
+    assert.deepEqual(codes(error.result.issues), ["missing-step"]);
+    assert.match(error.message, /Last screen:\n.*■ Conversation interrupted/s);
+    assert.equal(existsSync(join(terminal.artifacts.workspace, "ran.txt")), false);
+  });
+
+  test("a request for a title does not answer a question", async (t) => {
+    const options: Partial<TerminalOptions> = { permissions: "ask" };
+    const [granted, denied] = await Promise.all([
+      open(t, "late-title", options),
+      open(t, "late-title", options),
+    ]);
+    await Promise.all([granted.send("Go"), denied.send("Go")]);
+    await Promise.all([granted.approve(), denied.deny()]);
+    await Promise.all([granted.expect("ALL-DONE"), denied.expect("Conversation interrupted")]);
+    for (const terminal of [granted, denied]) {
+      assert.ok(terminal.journal().some(({ outcome }) => outcome.kind === "background"));
+    }
+    await granted.finish();
+  });
+
+  test("a resized question is not an answered one", async (t) => {
+    // This agent ignores keys for a longer time after its question appears.
+    const terminal = await open(t, "late-title", { permissions: "ask" });
+    await terminal.send("Go");
+    await terminal.expect("1. Yes, proceed");
+    const approved = terminal.approve();
+    await delay(200);
+    await terminal.resize(30, 30);
+    await approved;
+    assert.ok(existsSync(join(terminal.workspace, "ran.txt")));
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+  });
+
+  test("a failed wait names the reason that the model gave", async (t) => {
+    const terminal = await open(t, "wrong-output");
+    await terminal.send("Go");
+    await terminal.expect("model error 400");
+    const error = await screenError(terminal.expect("ALL-DONE", { timeoutMs: 100 }));
+    assert.match(
+      error.message,
+      /Request 3 was rejected: the result of "call_det_1" does not contain "PROOF"/,
+    );
+    const { issues } = await terminal.close();
+    assert.deepEqual(codes(issues), ["unexpected-result", "missing-step"]);
+  });
+
+  test("the time limit stops the agent and ends every wait", async (t) => {
+    const terminal = await open(t, "hangs", { timeoutMs: 3_000 });
+    await terminal.send("Go");
+    const pid = JSON.parse(readFileSync(join(terminal.workspace, "pid.json"), "utf8"));
+    const error = await screenError(terminal.expect("ALL-DONE", { timeoutMs: 50_000 }));
+    assert.match(
+      error.message,
+      /^The session reached its limit of 3000 ms before the agent could show "ALL-DONE"/,
+    );
+    await assertGone(pid);
+    // The last screen still has the input area.
+    const late = await screenError(terminal.ready());
+    assert.match(
+      late.message,
+      /^The session reached its limit of 3000 ms before the agent could accept a prompt\./,
+    );
+    const result = await terminal.close();
+    assert.deepEqual(codes(result.issues), ["timeout", "missing-step"]);
+    assert.deepEqual([result.timedOut, result.exitCode], [true, null]);
+    assert.match(readFileSync(result.artifacts.screen, "utf8"), /• Running/);
+    assert.match(readFileSync(result.artifacts.recording, "utf8"), /• Running/);
+    const journal = JSON.parse(readFileSync(result.artifacts.journal, "utf8"));
+    assert.equal(journal.length, result.journal.length);
+    const report = JSON.parse(readFileSync(result.artifacts.report, "utf8"));
+    assert.deepEqual([report.ok, codes(report.issues)], [false, codes(result.issues)]);
+    assert.equal(existsSync(result.sandboxRoot), false);
+  });
+
+  test("an agent that does not quit is stopped", async (t) => {
+    const terminal = await open(t, "ignores-quit");
+    await terminal.send("Go");
+    await terminal.expect("ALL-DONE");
+    const { exitCode } = await terminal.finish();
+    assert.equal(exitCode, null);
+    await assertGone(saved(terminal, "pid.json"));
+  });
+
+  // More text than the terminal keeps for an agent that does not read it.
+  const unread = "word ".repeat(4_000);
+
+  test("the time limit ends a write that the agent does not read", async (t) => {
+    const terminal = await open(t, "never-reads", { timeoutMs: 3_000 });
+    const error = await screenError(terminal.send(unread));
+    assert.match(
+      error.message,
+      /^The session reached its limit of 3000 ms before the agent could read its input\./,
+    );
+    const { issues, sandboxRoot } = await terminal.close();
+    assert.deepEqual(codes(issues), ["timeout", "missing-step", "missing-step"]);
+    assert.equal(existsSync(sandboxRoot), false);
+  });
+
+  test("a wait ends on time although the agent does not read its input", async (t) => {
+    const terminal = await open(t, "never-reads");
+    await terminal.ready();
+    const start = performance.now();
+    const error = await screenError(terminal.send(unread, { timeoutMs: 500 }));
+    const duration = performance.now() - start;
+    assert.match(error.message, /^The agent did not read its input within 500 ms\./);
+    assert.match(error.screen, /› Ask anything/);
+    // The cleanup gives the driver 2 seconds. That time must not extend a wait.
+    assert.ok(duration < 1_800, `The wait took ${duration} ms.`);
+    const { issues } = await terminal.close();
+    assert.deepEqual(codes(issues), ["missing-step", "missing-step"]);
+  });
+
+  test("a screen that arrives after the limit leads to no success and no key", async (t) => {
+    const terminal = await open(t, "correct", { permissions: "ask" });
+    await terminal.send("Go");
+    await terminal.expect("1. Yes, proceed");
+    const { tui } = terminal;
+    const read = tui.state.bind(tui);
+    const state = t.mock.method(tui, "state", async () => {
+      const screen = await read();
+      // Blocks the event loop, so that the screen is there before a timer can end the wait.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      return screen;
+    });
+    const press = t.mock.method(tui, "press");
+    const shown = await screenError(terminal.expect("1. Yes, proceed", { timeoutMs: 100 }));
+    assert.match(shown.message, /^The agent did not show "1\. Yes, proceed" within 100 ms\./);
+    const asked = await screenError(terminal.approve({ timeoutMs: 100 }));
+    assert.match(asked.message, /^The agent did not ask for a permission within 100 ms\./);
+    assert.equal(press.mock.callCount(), 0);
+    state.mock.restore();
+    await terminal.approve();
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+  });
+
+  test("the limit of a wait includes the time until the agent is ready", async (t) => {
+    // This agent never shows the submitted prompt.
+    const terminal = await open(t, "ignores-enter");
+    await terminal.ready();
+    const { tui } = terminal;
+    const read = tui.state.bind(tui);
+    // send() reads the screen first to see whether the agent is ready. The start of the agent is not part
+    // of the measured time, because it takes longer on a busy machine.
+    const state = t.mock.method(tui, "state");
+    state.mock.mockImplementationOnce(async () => {
+      await delay(1_200);
+      return read();
+    });
+    const start = performance.now();
+    const error = await screenError(terminal.send("Go", { timeoutMs: 2_000 }));
+    assert.match(
+      error.message,
+      /^The agent did not show the prompt in the conversation within 2000 ms\./,
+    );
+    assert.ok(performance.now() - start < 2_600);
+  });
+
+  test("close() ends a write that the agent does not read", async (t) => {
+    const terminal = await open(t, "never-reads");
+    await terminal.ready();
+    const sent = assert.rejects(terminal.send(unread), /already ended/);
+    await delay(500);
+    const { issues, exitCode, sandboxRoot } = await terminal.close();
+    assert.deepEqual([codes(issues), exitCode], [["missing-step", "missing-step"], null]);
+    assert.equal(existsSync(sandboxRoot), false);
+    await sent;
+  });
+
+  for (const end of ["close()", "the time limit"]) {
+    test(`a command that left the sandbox does not survive ${end}`, async (t) => {
+      const terminal = await open(t, "detaches", { timeoutMs: end === "close()" ? 60_000 : 3_000 });
+      await terminal.ready();
+      const pid = JSON.parse(readFileSync(join(terminal.workspace, "command.json"), "utf8"));
+      if (end !== "close()") {
+        await screenError(terminal.expect("NEVER", { timeoutMs: 50_000 }));
+        await assertGone(pid);
+      }
+      const { issues, timedOut } = await terminal.close();
+      assert.equal(timedOut, end !== "close()");
+      assert.ok(!codes(issues).includes("cleanup"));
+      await assertGone(pid);
+    });
+  }
+
+  const early: [string, RegExp, string[]][] = [
+    [
+      "ends-at-once",
+      /^The agent ended with exit code 3 before it could accept a prompt\./,
+      ["exit", "missing-step", "missing-step"],
+    ],
+    [
+      "crashes",
+      /^The agent ended with exit code 7 before it could show/,
+      ["exit", "missing-step", "missing-step"],
+    ],
+    [
+      "never-ready",
+      /^The agent did not accept a prompt within 2000 ms\./,
+      ["missing-step", "missing-step"],
+    ],
+    [
+      "ignores-enter",
+      /^The agent did not show the prompt in the conversation within 2000 ms\./,
+      ["missing-step", "missing-step"],
+    ],
+  ];
+  for (const [mode, message, expected] of early) {
+    test(`an agent in mode "${mode}" fails the wait with its last screen`, async (t) => {
+      const terminal = await open(t, mode);
+      const error = await screenError(
+        terminal
+          .send("Go", { timeoutMs: 2_000 })
+          .then(() => terminal.expect("ALL-DONE", { timeoutMs: 2_000 })),
+      );
+      assert.match(error.message, message);
+      const { issues, sandboxRoot } = await terminal.close();
+      assert.deepEqual(codes(issues), expected);
+      assert.equal(existsSync(sandboxRoot), false);
+    });
+  }
+
+  test("text that was on the screen before is not the submitted prompt", async (t) => {
+    const terminal = await open(t, "ignores-enter");
+    const banner = "Scripted TUI. An earlier session ended with ALL-DONE.";
+    const error = await screenError(terminal.send(banner, { timeoutMs: 2_000 }));
+    assert.match(error.message, /did not show the prompt in the conversation/);
+    assert.ok(!terminal.journal().some(({ outcome }) => outcome.kind === "step"));
+  });
+
+  test("an agent that ended does not accept a prompt", async (t) => {
+    const terminal = await open(t, "crashes");
+    await screenError(terminal.send("Go").then(() => terminal.expect("ALL-DONE")));
+    const error = await screenError(terminal.ready());
+    assert.match(error.message, /^The agent ended with exit code 7 before it could accept a prompt\./);
+    assert.match(error.screen, /› Ask anything/);
+  });
+
+  test("a resized terminal shows the same output", async (t) => {
+    const terminal = await open(t, "correct", { cols: 60, rows: 20 });
+    await terminal.send("Go");
+    await terminal.expect("ALL-DONE");
+    await terminal.resize(100, 30);
+    await terminal.expect("ALL-DONE");
+    const { cols, rows } = await terminal.tui.getSize();
+    assert.deepEqual([cols, rows], [100, 30]);
+    await terminal.finish();
+  });
+
+  test("concurrent sessions share nothing", async (t) => {
+    const modes = ["correct", "wrong-output", "correct"];
+    const terminals = await Promise.all(modes.map((mode) => open(t, mode)));
+    await Promise.all(terminals.map((terminal, index) => terminal.send(`Go ${index}`)));
+    await Promise.all(
+      terminals.map((terminal, index) => terminal.expect(index === 1 ? "model error" : "ALL-DONE")),
+    );
+    const results = await Promise.all(terminals.map((terminal) => terminal.close()));
+    assert.deepEqual(
+      results.map(({ issues }) => codes(issues)),
+      [[], ["unexpected-result", "missing-step"], []],
+    );
+    results.forEach(({ artifacts }, index) => {
+      const screen = readFileSync(artifacts.screen, "utf8");
+      assert.deepEqual(
+        [0, 1, 2].filter((other) => screen.includes(`Go ${other}`)),
+        [index],
+      );
+    });
+  });
+
+  test("a session takes one prompt and only plain text", async (t) => {
+    const terminal = await open(t, "correct");
+    await assert.rejects(terminal.send(" "), SetupError);
+    for (const prompt of ["Go\x1b[201~", "a\tb", "a\r\nb"]) {
+      await assert.rejects(terminal.send(prompt), /must not contain tabs or control characters/);
+    }
+    await assert.rejects(terminal.send("?!"), /must contain a letter or a digit/);
+    await assert.rejects(terminal.expect(""), /must not be empty/);
+    await assert.rejects(terminal.expect(" \n"), /must not be empty/);
+    await terminal.send("\n  Go  \n");
+    await assert.rejects(terminal.send("Go on"), /takes one prompt/);
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+  });
+
+  test("only one of two simultaneous prompts is entered", async (t) => {
+    const terminal = await open(t, "correct");
+    const sent = await Promise.allSettled([terminal.send("Go"), terminal.send("Go on")]);
+    const rejected = sent.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
+    assert.equal(rejected.length, 1);
+    assert.match(String(rejected[0]), /takes one prompt/);
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+  });
+});
+
+test("setup errors leave nothing behind", async (t) => {
+  const artifactsDir = await mkdtemp(join(tmpdir(), "determinalism-test-"));
+  t.after(() => rm(artifactsDir, { recursive: true, force: true }));
+  const cases: [Partial<TerminalOptions>, RegExp][] = [
+    [{ cols: 5 }, /"cols" and "rows" must be integers/],
+    [{ timeoutMs: 0 }, /"timeoutMs" must be an integer/],
+    [{ permissions: "Ask" as never }, /"permissions" must be "scenario" or "ask"/],
+    [{ binary: "determinalism-no-such-agent" }, /Cannot find the executable/],
+    [{ env: { HOME: "/" } }, /"env" cannot replace HOME/],
+  ];
+  for (const [extra, message] of cases) {
+    await assert.rejects(openTerminal(codex, { model, binary, artifactsDir, ...extra }), (error) => {
+      return error instanceof SetupError && message.test(error.message);
+    });
+  }
+  await assert.rejects(openTerminal({ ...claude }, { model }), /must be one that this package exports/);
+  assert.deepEqual(await readdir(artifactsDir), []);
+});
+
+test("without the terminal driver, only openTerminal() fails", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "determinalism-test-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repository = fileURLToPath(new URL("..", import.meta.url));
+  const installed = join(root, "node_modules/determinalism");
+  await mkdir(join(root, "node_modules"), { recursive: true });
+  await cp(join(repository, "dist"), join(installed, "dist"), { recursive: true });
+  await cp(join(repository, "package.json"), join(installed, "package.json"));
+  for (const name of ["@copilotkit", "@types"]) {
+    await symlink(join(repository, "node_modules", name), join(root, "node_modules", name));
+  }
+  const run = (command: string, ...args: string[]) => promisify(execFile)(command, args, { cwd: root });
+  const script = `
+    import { codex, reply, scenario } from "determinalism";
+    import { openTerminal } from "determinalism/terminal";
+    const model = scenario([reply("DONE")]);
+    const session = await codex.openModel({ model, prompt: "Go", artifactsDir: "artifacts" });
+    await session.close();
+    console.log(await openTerminal(codex, { model }).catch((error) => error.name + ": " + error.message));
+  `;
+  await writeFile(join(root, "test.mjs"), script);
+  const { stdout } = await run(process.execPath, "test.mjs");
+  assert.equal(
+    stdout.trim(),
+    "SetupError: openTerminal() needs the package @microsoft/tui-test. Install it with: npm install --save-dev @microsoft/tui-test",
+  );
+
+  // The types of the main entry point are complete. Both commands reject for an exit code other than 0.
+  const consumer = `
+    import { codex, reply, scenario, type RunResult, type Session } from "determinalism";
+    const model = scenario([reply("DONE")]);
+    export const session: Session = await codex.openModel({ model, prompt: "Go" });
+    export const run = (): Promise<RunResult> => codex.run({ model, prompt: "Go" });
+  `;
+  await writeFile(join(root, "use.mts"), consumer);
+  const options =
+    "--noEmit --strict --module nodenext --target es2023 --types node --skipLibCheck false";
+  await run(join(repository, "node_modules/.bin/tsc"), ...options.split(" "), "use.mts").catch((error) =>
+    assert.fail(error.stdout),
+  );
+
+  // The command-line tool works in the model-only mode.
+  await writeFile(join(root, "scenario.json"), JSON.stringify(scenario([reply("DONE")])));
+  const tools = [{ type: "function", name: "exec_command" }];
+  const request = { model: "test", input: [{ role: "user", content: "Go" }], tools };
+  await writeFile(join(root, "request.json"), JSON.stringify(request));
+  const client = `curl --silent --show-error --fail "$DETERMINALISM_MODEL_URL/v1/responses" \\
+    --header "content-type: application/json" \\
+    --header "authorization: Bearer $DETERMINALISM_API_KEY" --data-binary @request.json`;
+  const answer = await run(
+    process.execPath,
+    ...[join(installed, "dist/cli.js"), "with", "--agent", "codex", "--model-only"],
+    ...["--scenario", "scenario.json", "--prompt", "Go", "--artifacts-dir", "cli-artifacts"],
+    ...["--", "bash", "-c", client],
+  );
+  assert.match(answer.stdout, /DONE/);
+});

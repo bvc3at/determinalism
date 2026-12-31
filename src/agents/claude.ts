@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMessagesRequest } from "../wire.ts";
 import type { AgentProfile } from "./profile.ts";
@@ -13,8 +13,8 @@ export const claudeProfile: AgentProfile = {
     // Sent by the TUI. `claude -p` does not send it.
     {
       name: "title",
-      textIncludes: "Write the title in the predominant language",
-      reply: "Scripted session",
+      matches: ({ lastUserText }) => isTitleRequest(lastUserText),
+      reply: JSON.stringify({ title: "Scripted session" }),
     },
   ],
 
@@ -36,20 +36,27 @@ export const claudeProfile: AgentProfile = {
     }
   },
 
-  async prepare({ modelUrl, apiKey, home, prompt, tools, extraArgs }) {
+  async configure({ modelUrl, apiKey, home, workspace, tools, permissions }) {
     const configDir = join(home, ".claude");
     await mkdir(configDir, { recursive: true });
+    const save = (name: string, value: object) =>
+      writeFile(join(configDir, name), `${JSON.stringify(value, null, 2)}\n`);
+    // Answers to the questions that the TUI asks on its first start.
+    await save(".claude.json", {
+      hasCompletedOnboarding: true,
+      customApiKeyResponses: { approved: [apiKey.slice(-20)], rejected: [] },
+      projects: { [workspace]: { hasTrustDialogAccepted: true } },
+    });
+    // In auto mode, a model decides about permissions, and a scenario has no such model. Claude also
+    // offers that mode on its first start unless it is disabled.
+    await save("settings.json", {
+      permissions: {
+        defaultMode: "default",
+        disableAutoMode: "disable",
+        allow: permissions === "scenario" ? tools : [],
+      },
+    });
     return {
-      args: [
-        "--print",
-        "--output-format",
-        "json",
-        // Without a terminal nobody can approve a tool. Only the scenario's tools are allowed.
-        ...(tools.length > 0 ? [`--allowedTools=${tools.join(",")}`] : []),
-        ...extraArgs,
-        "--",
-        prompt,
-      ],
       env: {
         CLAUDE_CONFIG_DIR: configDir,
         ANTHROPIC_BASE_URL: modelUrl,
@@ -58,14 +65,80 @@ export const claudeProfile: AgentProfile = {
         DISABLE_AUTOUPDATER: "1",
       },
       transcripts: join(configDir, "projects"),
-      finalMessage: async (stdout) => {
-        try {
-          const { result } = JSON.parse(stdout) as { result?: unknown };
-          return typeof result === "string" ? result : undefined;
-        } catch {
-          return undefined;
-        }
-      },
     };
   },
+
+  headless: ({ prompt, tools, extraArgs }) => ({
+    args: [
+      "--print",
+      "--output-format",
+      "json",
+      // Also in settings.json, but the arguments of the caller can exclude the user settings.
+      ...(tools.length > 0 ? [`--allowedTools=${tools.join(",")}`] : []),
+      ...extraArgs,
+      "--",
+      prompt,
+    ],
+    finalMessage: async (stdout) => {
+      try {
+        const { result } = JSON.parse(stdout) as { result?: unknown };
+        return typeof result === "string" ? result : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+  }),
+
+  terminal: {
+    promptSign: "❯",
+    isReady: (lines) => findInput(lines) !== undefined,
+    findInput,
+    collapsedPaste: /\[Pasted text #\d+[^\]]*\]/,
+    findPermission,
+    approveKey: "Enter",
+    denyKey: "Escape",
+    quitKeys: ["Ctrl+C", "Ctrl+C", "Ctrl+C"],
+  },
 };
+
+/**
+ * An open question replaces the input area. Above an input area, it is only text that quotes a question.
+ * The question can wrap, and it can have the name of a file with a question mark. The last question counts.
+ */
+function findPermission(screen: string): string | undefined {
+  const [open] =
+    /^ *Do you want to\s(?:[^?]|\?(?!\n))*\?\n *❯ 1\. Yes(?!.*^─{10}[^\n]*\n❯).*/ms.exec(screen) ?? [];
+  // An earlier line, such as one of the prompt, can start with the same words.
+  return open && (findPermission(open.slice(open.indexOf("\n") + 1)) ?? open);
+}
+
+/** The input area starts with a horizontal rule. No other prompt sign is directly below one. */
+function findInput(lines: readonly string[]): number | undefined {
+  const index = lines.findLastIndex(
+    (line, position) => line.startsWith("❯") && /^─{10}/.test(lines[position - 1] ?? ""),
+  );
+  return index === -1 ? undefined : index - 1;
+}
+
+/**
+ * The whole message is a <session> block with the conversation and the instruction after it. Other
+ * tagged blocks may come first. A conversation can quote all of this, so the text alone proves nothing.
+ */
+function isTitleRequest(message: string): boolean {
+  const end = message.lastIndexOf("\n</session>");
+  if (end === -1) return false;
+  const instruction = message.slice(end + "\n</session>".length).trim();
+  if (!/^Write the title in the predominant language[^\n]*$/.test(instruction)) return false;
+  let start = 0;
+  while (!message.startsWith("<session>\n", start)) {
+    const tag = /<([\w-]+)>/y;
+    tag.lastIndex = start;
+    const name = tag.exec(message)?.[1];
+    if (name === undefined) return false;
+    const close = message.indexOf(`</${name}>`, tag.lastIndex);
+    if (close === -1) return false;
+    start = close + `</${name}>`.length;
+    while (/\s/.test(message.charAt(start))) start += 1;
+  }
+  return start < end;
+}

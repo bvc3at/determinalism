@@ -1,0 +1,84 @@
+---
+interface Props {
+  src: string;
+  /** The last screen as text, for readers without JavaScript or with reduced motion. */
+  screen: string;
+  label: string;
+}
+const { src, screen, label } = Astro.props;
+---
+
+<terminal-recording data-src={src} tabindex="0" role="region" aria-label={label}>
+  <pre>{screen.replace(/^\n/, "\n\n")}</pre>
+</terminal-recording>
+
+<script>
+  import "asciinema-player/dist/bundle/asciinema-player.css";
+
+  interface Player {
+    play(): Promise<void>;
+    seek(position: number): Promise<void>;
+    addEventListener(name: "marker", listener: (marker: { label: string }) => void): void;
+    addEventListener(name: "ended", listener: () => void): void;
+  }
+
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+  /**
+   * Replaces the text of the last screen with a player that waits at the first one. It plays when it is in
+   * view. The events "start" and "verdict" tell when the test runs and when its result is clear.
+   */
+  class TerminalRecording extends HTMLElement {
+    #player: Promise<Player> | undefined;
+    #played = false;
+
+    connectedCallback() {
+      if (still.matches) return;
+      new IntersectionObserver(([entry]) => entry?.isIntersecting && void this.#load(), {
+        rootMargin: "50%",
+      }).observe(this);
+      new IntersectionObserver(([entry]) => entry?.isIntersecting && !this.#played && void this.replay(), {
+        threshold: 0.75,
+      }).observe(this);
+    }
+
+    async replay() {
+      if (still.matches) return;
+      this.#played = true;
+      const player = await this.#load();
+      await player.seek(0);
+      this.dispatchEvent(new Event("start", { bubbles: true }));
+      await player.play();
+    }
+
+    #load(): Promise<Player> {
+      this.#player ??= this.#create();
+      return this.#player;
+    }
+
+    async #create(): Promise<Player> {
+      // The player measures the font once, so the font must be there.
+      const [{ create }] = await Promise.all([
+        import("asciinema-player"),
+        document.fonts.load('1em "Red Hat Mono Variable"'),
+      ]);
+      const target = document.createElement("div");
+      this.replaceChildren(target);
+      const player: Player = create(this.dataset.src!, target, {
+        cols: 96,
+        rows: 20,
+        controls: false,
+        poster: "npt:0",
+        speed: 0.5,
+        theme: "alan",
+        fit: "width",
+        terminalFontFamily: getComputedStyle(this).getPropertyValue("--font-mono"),
+      });
+      const decide = () => this.dispatchEvent(new Event("verdict", { bubbles: true }));
+      player.addEventListener("marker", ({ label }) => label === "verdict" && decide());
+      player.addEventListener("ended", decide);
+      return player;
+    }
+  }
+  customElements.define("terminal-recording", TerminalRecording);
+</script>

@@ -1,0 +1,35 @@
+/* The colors come from the logo in docs/assets. */
+:root {
+  --ink: #061124;
+  --mint: #24f2a5;
+  --radius: 6px;
+
+  /* A capital "I" and a lowercase "l" look the same in this font, and the headline needs that. */
+  --font-sans: "Archivo Variable", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Red Hat Mono Variable", ui-monospace, Menlo, Consolas, monospace;
+}
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --page: #f9fafe;
+  --band: #eff3f8;
+  --text: #081528;
+  --muted: #4a5b70;
+  --rule: #d3dbe5;
+  --accent: #007a53;
+  --button: #081528;
+  --button-text: #f9fafe;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #061124;
+  --band: #091830;
+  --text: #f0f4fa;
+  --muted: #a3b3c5;
+  --rule: #20324c;
+  --accent: #2af2a8;
+  --button: #2af2a8;
+  --button-text: #061124;
+}

@@ -27,12 +27,13 @@ async function start(
   profile: AgentProfile,
   model: Scenario,
   background: BackgroundRule[] = [],
+  { prompt }: { prompt: string | undefined } = { prompt: PROMPT },
 ) {
   const server = await startModel({
     scenario: model,
     profile,
     workspace: "/workspace",
-    prompt: PROMPT,
+    prompt,
     apiKey: API_KEY,
     background,
   });
@@ -99,6 +100,27 @@ test("a complete exchange has no issues", async (t) => {
   const last = await model.send(codexRequest(user(PROMPT), call("call_a"), output("call_a", "OK")));
   assert.match(last.text, /DONE/);
   assert.deepEqual(model.verify().issues, []);
+});
+
+test("no step is served before the prompt is known, and only this prompt counts", async (t) => {
+  const model = await start(t, codexProfile, SHELL, [], { prompt: undefined });
+  const early = await model.send(codexRequest(user(PROMPT)));
+  assert.equal(early.status, codexProfile.rejectStatus);
+  const reason = () => model.verify().issues[0]?.message;
+  const before = reason();
+  assert.match(before ?? "", /no prompt was sent yet/);
+
+  model.expectPrompt(PROMPT);
+  assert.equal(reason(), before);
+  const other = await model.send(codexRequest(user("Something else")));
+  assert.equal(other.status, codexProfile.rejectStatus);
+  assert.match((await model.send(codexRequest(user(PROMPT)))).text, /"call_id":"call_a"/);
+  const outcomes = model.verify().journal.map(({ outcome }) => outcome);
+  assert.deepEqual(outcomes, [
+    { kind: "rejected" },
+    { kind: "rejected" },
+    { kind: "step", step: 1, action: "shell" },
+  ]);
 });
 
 // The two requests of a complete exchange with the SHELL scenario.
@@ -359,26 +381,40 @@ for (const [profile, request, headers] of foreignCredentials) {
   });
 }
 
-const titles: [AgentProfile, Item][] = [
-  [
-    codexProfile,
-    { ...codexRequest(user(`Generate a concise, single-line task title. ${PROMPT}`)), tools: [] },
+// The shapes that the TUIs of Codex 0.180.0 and Claude Code 2.1.358 send.
+const CODEX_TITLE = "Generate a concise, single-line task title of at most 36 characters.";
+const CLAUDE_TITLE = "Write the title in the predominant language of the session.";
+const CODEX_TITLE_MESSAGE = `${CODEX_TITLE}\n\nUser prompt:\n${PROMPT}`;
+const CLAUDE_TITLE_MESSAGE = `<session>\n${PROMPT}\n</session>\n\n${CLAUDE_TITLE}`;
+const environment = user("<environment_context>\n  <shell>zsh</shell>\n</environment_context>");
+const codexTitle = {
+  ...codexRequest(environment, user(CODEX_TITLE_MESSAGE)),
+  tools: [],
+};
+const claudeText = (text: string) => claudeUser({ type: "text", text });
+const claudeTitle = {
+  ...claudeRequest(claudeText(CLAUDE_TITLE_MESSAGE)),
+  system: [{ type: "text", text: "You are naming a coding session." }],
+  tools: [],
+};
+const claudeTitleAfterTools = {
+  ...claudeTitle,
+  messages: [
+    claudeText(`<tools-used-before-summary>x</tools-used-before-summary>\n${CLAUDE_TITLE_MESSAGE}`),
   ],
-  [
-    claudeProfile,
-    {
-      ...claudeRequest({ role: "user", content: PROMPT }),
-      system: "Write the title in the predominant language of the session.",
-      tools: [],
-    },
-  ],
+};
+const titles: [string, AgentProfile, unknown][] = [
+  ["codex title requests", codexProfile, codexTitle],
+  ["claude title requests", claudeProfile, claudeTitle],
+  ["claude title requests after other blocks", claudeProfile, claudeTitleAfterTools],
 ];
-for (const [profile, request] of titles) {
-  test(`known ${profile.name} title requests are optional and repeatable`, async (t) => {
+for (const [name, profile, request] of titles) {
+  test(`known ${name} are optional and repeatable`, async (t) => {
     const model = await start(t, profile, scenario([reply("DONE")]));
     for (let i = 0; i < 2; i += 1) {
       const title = await model.send(request);
       assert.equal(title.status, 200);
+      assert.match(title.text, /Scripted session/);
       assert.doesNotMatch(title.text, /DONE/);
     }
     assert.deepEqual(model.codes(), ["missing-step"]);
@@ -386,10 +422,89 @@ for (const [profile, request] of titles) {
   });
 }
 
-test("callers can allow more background requests", async (t) => {
+const assistant = (text: string): Item => ({ role: "assistant", content: [{ type: "text", text }] });
+const quotedTitles: [string, AgentProfile, Item][] = [
+  [
+    "the history",
+    codexProfile,
+    codexRequest(user(CODEX_TITLE_MESSAGE), assistant("Title"), user("Who are you?")),
+  ],
+  ["an earlier message", codexProfile, codexRequest(user(CODEX_TITLE_MESSAGE), user("Who are you?"))],
+  ["the middle of a message", codexProfile, codexRequest(user(`Explain this: ${CODEX_TITLE_MESSAGE}`))],
+  [
+    "a prompt that starts with it",
+    codexProfile,
+    codexRequest(user(`${CODEX_TITLE} How many words are in the previous sentence?`)),
+  ],
+  [
+    "a tool result",
+    codexProfile,
+    codexRequest(user(PROMPT), call("call_a"), output("call_a", CODEX_TITLE_MESSAGE)),
+  ],
+  [
+    "a message next to a tool result",
+    codexProfile,
+    codexRequest(user(PROMPT), call("call_a"), output("call_a", "OK"), user(CODEX_TITLE_MESSAGE)),
+  ],
+  ["the instructions", codexProfile, { ...codexRequest(user("Hi")), instructions: CODEX_TITLE_MESSAGE }],
+  [
+    "the history",
+    claudeProfile,
+    claudeRequest(claudeText(CLAUDE_TITLE_MESSAGE), assistant("Title"), claudeText("Hi")),
+  ],
+  ["a prompt", claudeProfile, claudeRequest(claudeText(CLAUDE_TITLE))],
+  [
+    "a prompt after a closing tag",
+    claudeProfile,
+    claudeRequest(claudeText(`Explain this fragment: </session>\n${CLAUDE_TITLE}`)),
+  ],
+  [
+    "a prompt that quotes a title request",
+    claudeProfile,
+    claudeRequest(claudeText(`Explain this:\n${CLAUDE_TITLE_MESSAGE}`)),
+  ],
+  [
+    "a quoted session",
+    claudeProfile,
+    claudeRequest(claudeText(`<session>\n${CLAUDE_TITLE}\n</session>\n\nSummarize the session.`)),
+  ],
+  [
+    "a tool result",
+    claudeProfile,
+    claudeRequest(claudeUser(claudeOutput("call_a", CLAUDE_TITLE_MESSAGE))),
+  ],
+  [
+    "the instructions",
+    claudeProfile,
+    { ...claudeRequest(claudeText("Hi")), system: CLAUDE_TITLE_MESSAGE },
+  ],
+];
+for (const [place, profile, request] of quotedTitles) {
+  test(`${profile.name}: the title instruction in ${place} does not excuse a request`, async (t) => {
+    const model = await start(t, profile, scenario([reply("DONE")]));
+    assert.equal((await model.send({ ...request, tools: [] })).status, profile.rejectStatus);
+    assert.deepEqual(model.codes(), ["unexpected-request", "missing-step"]);
+  });
+}
+
+test("a title request with tools is not a background request", async (t) => {
+  const model = await start(t, codexProfile, scenario([reply("DONE")]));
+  const request = codexRequest(environment, user(`${CODEX_TITLE}\n\nUser prompt:\nOther`));
+  assert.equal((await model.send(request)).status, 400);
+  assert.deepEqual(model.codes(), ["unexpected-request", "missing-step"]);
+});
+
+test("callers can allow more background requests by any text in them", async (t) => {
   const rule = { name: "summary", textIncludes: "Summarize", reply: "Short" };
   const model = await start(t, codexProfile, scenario([reply("DONE")]), [rule]);
-  await model.send({ ...codexRequest(user("Summarize this")), tools: [] });
+  const requests = [
+    codexRequest(user("Summarize this")),
+    codexRequest(user("Summarize this"), assistant("Short"), user("Shorter")),
+    { ...codexRequest(user("Hi")), instructions: "Summarize every message" },
+  ];
+  for (const request of requests) {
+    assert.match((await model.send({ ...request, tools: [] })).text, /Short/);
+  }
   await model.send(codexRequest(user(PROMPT)));
   assert.deepEqual(model.verify().issues, []);
 });
