@@ -32,7 +32,7 @@ wrapper command's exit status. Only the wrapper knows how the agent exited.
 
 A [checkpoint](checkpoints.md) belongs to the response after it. The conversation takes the step, the server
 waits for the handler of the session, and only then AIMock gets the response. `src/session.ts` connects the names
-with the handlers, and `src/history.ts` copies the transcripts. Neither of them reads a transcript.
+with the handlers, and `src/history.ts` copies the transcripts. Neither of them parses a transcript.
 
 ## Terminal ownership
 
@@ -80,6 +80,16 @@ there is no time for a list. The library then stops the group only when a proces
 
 The result of a command does not wait for a process that nothing could stop. It has a `cleanup` issue then.
 
+A [fork](terminal.md#fork-the-conversation) works in the same sandbox at the same time. So each launch asks the others that
+are not cleaned up yet whether an unproven process is theirs. They answer with their own proofs. Such a process gets no
+signal and is no leftover. A process that nobody can prove is still reported.
+
+The driver can report the wrong process for a new launch, such as a helper of another one. So the
+launcher starts in a new private directory, and changes to the workspace only when the library has accepted it. The
+reported process must work in this directory. Each live launch in the sandbox also makes a new list, and must not know
+the process. A directory or a list that could not be read clears nothing: the library asks again until its time is up, and
+then the start fails.
+
 `send()` registers the expected prompt with the model before typing it. The profile handles readiness,
 prompt echo and permission dialogs. The model still verifies tool calls by ID.
 
@@ -97,19 +107,24 @@ Three parts have their own state, because they do not have the same lifetime:
   it. In a terminal session, `stop()` ends one launch and `resume()` starts the next. With an external owner, the
   library does not know the launches.
 
+`fork()` adds a conversation to the run, with [a model server, a journal and saved files of its
+own](decisions/0009-fork-in-one-run.md). Its first request must have the history of the first conversation and a new ID.
+The first terminal owns the run. Its end stops the processes and model servers of the forks, then its own. Only then the
+forks copy their files, and the sandbox goes away last. A failure or a slow copy of a fork does not keep an agent alive. All terminals share the time limit, and only one of them has a turn.
+
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
 | `src/index.ts`, `src/agent.ts` | Main entry point and the agent objects shared with the terminal driver |
-| `src/terminal.ts` | Optional `determinalism/terminal` entry point: prompts, waits, permissions, the time limit, and the order of stop and resume |
+| `src/terminal.ts` | Optional `determinalism/terminal` entry point: prompts, waits, permissions, the time limit, and the order of stop, resume and fork |
 | `src/launch.ts` | One agent process in a terminal: its start, screen, recording and end |
 | `src/launcher.ts` | Waits until the library knows its process, then replaces itself with the agent in the isolated environment |
 | `src/screen.ts` | Finds the submitted prompt and matches visible output across line wraps |
 | `src/scenario.ts` | Step types, turns, constructors, and validation. Plain data only |
 | `src/conversation.ts` | The position in the scripted turns, and the history of each conversation of the agent: matches requests to steps and explains mismatches |
-| `src/history.ts` | Snapshots of the transcripts during a session |
-| `src/session.ts` | Shared setup, model verification, evidence and cleanup |
+| `src/history.ts` | Snapshots of the transcripts during a session, and the search for the ID of a reply in them |
+| `src/session.ts` | Shared setup, model verification, evidence and cleanup, for a run and for each fork in it |
 | `src/run.ts` | Headless process, exit status and final reply |
 | `src/external.ts` | Launch parameters, live events and cleanup checks for externally owned agents |
 | `src/cli.ts` | The `determinalism with` command and the lifetime of its child process |
@@ -140,9 +155,10 @@ Three parts have their own state, because they do not have the same lifetime:
 
 1. If the CLI speaks a new protocol, add a parser to `src/wire.ts`.
 2. Write a profile in `src/agents/`. Find a status for `rejectStatus` that the CLI does not retry. Read the ID that
-   the CLI gives to its conversation from a request, and resume exactly this ID in `resumeArgs`.
+   the CLI gives to its conversation from a request, and resume exactly this ID in `resumeArgs`. Fork it in `forkArgs`,
+   and give the new process its own model server in `connect`. Check that a transcript has the ID of each response.
 3. Export the agent from `src/index.ts`.
-4. Add the agent to `test/agents/shared.test.ts` and `test/agents/resume.test.ts`, and add a test for its transcript.
+4. Add the agent to `test/agents/shared.test.ts`, `test/agents/resume.test.ts` and `test/agents/fork.test.ts`, and add a test for its transcript.
 5. Pin its version in `dev/agents/package.json`.
 6. Update [Scenarios](scenarios.md#steps) and [Compatibility](compatibility.md).
 

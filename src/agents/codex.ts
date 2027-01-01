@@ -72,7 +72,7 @@ export const codexProfile: AgentProfile = {
         "daemon_auto_start = false",
         "[model_providers.determinalism]",
         'name = "determinalism"',
-        `base_url = ${JSON.stringify(`${modelUrl}/v1`)}`,
+        `base_url = ${baseUrl(modelUrl)}`,
         'wire_api = "responses"',
         `env_key = "${API_KEY_VARIABLE}"`,
         `[projects.${JSON.stringify(workspace)}]`,
@@ -118,8 +118,19 @@ export const codexProfile: AgentProfile = {
     denyKey: "Escape",
     quitKeys: ["Ctrl+C", "Ctrl+C", "Ctrl+C"],
     resumeArgs: (conversationId, args) => ["resume", conversationId, ...args],
+    forkArgs: (conversationId, args) => ["fork", conversationId, ...args],
+    // Codex reads the address only from its configuration.
+    connect: ({ modelUrl }) => ({
+      env: {},
+      args: ["--config", `model_providers.determinalism.base_url=${baseUrl(modelUrl)}`],
+    }),
   },
 };
+
+/** The address of the model server as a TOML string. */
+function baseUrl(modelUrl: string): string {
+  return JSON.stringify(`${modelUrl}/v1`);
+}
 
 /**
  * An open question replaces the input area. Above an input area, it is only text that quotes a question.

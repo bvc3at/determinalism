@@ -117,8 +117,12 @@ try {
   await terminal.resume();
   await terminal.send("Go", { history: { includes: ["ALL-DONE"] } });
   await terminal.expect("ALL-DONE");
-  const { journal, processes } = await terminal.finish();
-  assert.equal(processes.length, 2);
+  const fork = await terminal.fork({ model: again });
+  await fork.send("Go");
+  await fork.expect("ALL-DONE");
+  await fork.finish();
+  const { forks, journal, processes } = await terminal.finish();
+  assert.deepEqual([processes.length, forks.length], [2, 1]);
   assert.equal(journal.filter(({ outcome }) => outcome.kind === "step").length, 4);
 } finally {
   await terminal.close();
@@ -136,11 +140,18 @@ try {
   await writeFile(
     join(project, "terminal-types.ts"),
     `import { codex, conversation, reply, turn } from "${name}";
-import { openTerminal, type Terminal, type TerminalOptions, type TerminalProcess } from "${name}/terminal";
+import {
+  type ForkOptions, openTerminal, type Terminal, type TerminalOptions, type TerminalProcess, type TerminalResult,
+} from "${name}/terminal";
 export const options: TerminalOptions = { model: conversation(turn(reply("DONE"))) };
 export const open = (): Promise<Terminal> => openTerminal(codex, options);
 export const restart = (terminal: Terminal): Promise<void> => terminal.stop().then(() => terminal.resume());
 export const list = async (terminal: Terminal): Promise<TerminalProcess[]> => (await terminal.finish()).processes;
+const alternative: ForkOptions = { model: turn(reply("OTHER")), checkpoints: {}, timeoutMs: 1_000 };
+export const fork = (terminal: Terminal): Promise<Terminal> => terminal.fork(alternative);
+export const results = ({ forks }: TerminalResult): TerminalResult[] => forks;
+// @ts-expect-error A fork needs a model.
+export const wrong = (terminal: Terminal) => terminal.fork({});
 `,
   );
   // The declarations of the driver use Symbol.asyncDispose, which es2023 does not have.

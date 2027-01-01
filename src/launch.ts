@@ -51,6 +51,8 @@ export class TerminalLaunch {
   readonly owned: OwnedProcess;
   /** File with everything that the terminal received. */
   readonly recording: string | undefined;
+  /** Size of the terminal at the start. */
+  readonly size: Size;
   #last: Screen = { text: "", lines: [], exit: undefined };
   /** The screen before the agent was asked to quit. */
   #beforeQuit: Screen | undefined;
@@ -67,11 +69,13 @@ export class TerminalLaunch {
     launchId: string,
     sandbox: Sandbox,
     recording: string | undefined,
+    size: Size,
   ) {
     this.tui = tui;
     this.pid = launcher.pid;
     this.owned = ownProcess(launcher, sandbox.root, launchId);
     this.recording = recording;
+    this.size = size;
   }
 
   /**
@@ -86,14 +90,18 @@ export class TerminalLaunch {
     size: Size,
   ): Promise<TerminalLaunch> {
     // A new directory each time, because an earlier process of the agent could have left something at a known path.
+    // It stays until the sandbox goes away, because a process can work in it. Only the part for the launch is removed.
     const directory = join(sandbox.scratch, `launch-${randomUUID()}`);
+    const handoff = join(directory, "handoff");
     await mkdir(directory, { mode: 0o700 });
+    await mkdir(handoff, { mode: 0o700 });
     try {
       const starting = tui.run(
         process.execPath,
-        ["--no-warnings", LAUNCHER, directory],
-        // The options of the caller's Node.js are not meant for the launcher.
-        { ...size, cwd: launch.cwd, waitReady: false, env: { NODE_OPTIONS: "" } },
+        ["--no-warnings", LAUNCHER, handoff],
+        // No other process works in this directory, so it proves which one is the launcher. The options of the caller's
+        // Node.js are not meant for it.
+        { ...size, cwd: directory, waitReady: false, env: { NODE_OPTIONS: "" } },
       );
       const started = await within(starting, START_MS);
       if (!started) {
@@ -107,19 +115,19 @@ export class TerminalLaunch {
       if (!Number.isSafeInteger(pid) || pid <= 1) {
         throw new Error(`the terminal reported ${pid}, which is not the ID of a process`);
       }
-      const launcher = await untilWorking(pid, sandbox.root);
+      const launcher = await untilWorking(pid, directory, sandbox.root);
       if (!launcher) {
         throw new Error(`the terminal reported the process ${pid}, which is not the launcher`);
       }
-      const draft = join(directory, "draft.json");
+      const draft = join(handoff, "draft.json");
       const { env, launchId } = identifyLaunch(launch.env);
       await writeFile(draft, JSON.stringify({ ...launch, env, pid }), { mode: 0o600, flag: "wx" });
       // The launcher must not read a part of the file. Nothing can fail between this and the ownership.
-      renameSync(draft, join(directory, "launch.json"));
-      return new TerminalLaunch(tui, launcher, launchId, sandbox, recording ?? undefined);
+      renameSync(draft, join(handoff, "launch.json"));
+      return new TerminalLaunch(tui, launcher, launchId, sandbox, recording ?? undefined, size);
     } catch (error) {
       // Ends the launcher. If this fails, it still gets no agent to start, and ends later.
-      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      await rm(handoff, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
   }
@@ -247,12 +255,17 @@ export async function closeDriver(tui: TuiTest): Promise<void> {
 }
 
 /**
- * Waits until the reported process works in the sandbox, as the launcher does. The driver can report its ID before it
- * has changed its directory. Without this proof, a signal could reach another process of the user.
+ * Waits until the reported process works in the directory of this start, as only the launcher does. The driver can report
+ * its ID before it has changed its directory. Without this proof, a signal could reach another process of the user or of
+ * another conversation.
  */
-async function untilWorking(pid: number, sandboxRoot: string): Promise<ProcessInfo | undefined> {
+async function untilWorking(
+  pid: number,
+  directory: string,
+  sandboxRoot: string,
+): Promise<ProcessInfo | undefined> {
   for (const end = performance.now() + CHECK_MS; performance.now() < end; await delay(POLL_MS)) {
-    const launcher = await within(findLeader(pid, sandboxRoot), end - performance.now());
+    const launcher = await within(findLeader(pid, directory, sandboxRoot), end - performance.now());
     if (launcher) return launcher;
   }
   return undefined;

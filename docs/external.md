@@ -107,6 +107,25 @@ session.expectPrompt("Continue", { history: { includes: ["FIRST"], excludes: ["S
   After a rejected request, Claude Code can also ask the model for a summary, and the model rejects that request
   too.
 
+### Forks
+
+Both agents can copy a conversation into a new one, with `codex fork <id>` or `claude --resume <id> --fork-session`.
+Announce the first message of the fork like one for another conversation:
+
+```ts
+session.expectPrompt("Go on", { history: { includes: ["FIRST"], excludes: ["SECOND"] } });
+// Your application forks the conversation with FIRST, and sends "Go on" to the fork.
+```
+
+The model checks the replies that you name, but it does not know that you wanted a fork. A program that continues the old
+conversation instead passes this check. So also check that the first request of the turn has a `conversationId`, and that
+it differs from all those before. A conversation that is new for the session can have more or fewer turns than you named.
+When this matters, name a text of every turn. `includes` and `excludes` do not notice an additional or a repeated reply.
+When the history must be exact, read all of it in `body` of this record in `journal()`. After its first turn, the fork
+needs its whole history like every other conversation.
+
+A [terminal session](terminal.md#fork-the-conversation) does all this for you.
+
 ## Model only
 
 `openModel()` returns the same session without `launch`, `version` and `history`. It needs no agent CLI, so a test

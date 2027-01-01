@@ -1,7 +1,7 @@
 // A TypeScript program that owns the terminal of an agent, like tmux-owner.sh does for a shell script. It
 // uses only the public parts of a session.
 import { execFile } from "node:child_process";
-import { lstatSync, mkdtempSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -12,8 +12,12 @@ const run = promisify(execFile);
 const WAIT_MS = 30_000;
 /** One tmux command only talks to a local server. */
 const COMMAND_MS = 5_000;
-/** Both agents show it exactly while they work. */
+/** Both agents show it while they work, but not at the very start of a request. */
 const BUSY = "esc to interrupt";
+/** How long an agent must be idle without a break and without another request. */
+const IDLE_MS = 500;
+/** The answer to a rejected request. Both agents save it at the end of its turn. */
+const REJECTION = "this request is not part of the scenario";
 /** The "=" stops tmux from accepting another session whose name only starts with this one. */
 const SESSION = "=agent";
 /** tmux needs the colon to read the name of a session where it expects a pane. */
@@ -25,6 +29,9 @@ function assertPrivate(directory: string): void {
   const isPrivate = info?.isDirectory() && info.uid === process.geteuid?.() && (info.mode & 0o077) === 0;
   if (!isPrivate) throw new Error(`The tmux directory is missing or not private: ${directory}`);
 }
+
+const countRejections = (paths: readonly string[]): number =>
+  paths.reduce((sum, path) => sum + readFileSync(path, "utf8").split(REJECTION).length - 1, 0);
 
 export class TmuxOwner {
   readonly #session: AgentSession;
@@ -122,6 +129,8 @@ export class TmuxOwner {
       this.#session.journal().filter(({ outcome }) => outcome.kind === "rejected");
     const before = countReplies();
     const rejectedBefore = listRejected().length;
+    const { history } = this.#session;
+    const savedBefore = countRejections(await history.snapshot());
     await this.#tmux(socket, "send-keys", "-t", PANE, "-l", prompt);
     await this.#until(socket, "show the prompt in the input area", async () => {
       const lines = (await this.#capture(socket)).split("\n");
@@ -130,14 +139,29 @@ export class TmuxOwner {
     // Codex reads an Enter that directly follows other keys as a part of pasted text.
     await delay(500);
     await this.#tmux(socket, "send-keys", "-t", PANE, "Enter");
+    const findRejected = () => listRejected()[rejectedBefore];
+    await this.#until(
+      socket,
+      "get an answer",
+      async () => findRejected() !== undefined || countReplies() > before,
+    );
+    // Claude Code adds a reply of its own to a conversation whose last request was open when its terminal closed.
+    // It can also send another request after a rejection. So the turn must be over, also after a rejection.
+    if (findRejected()) {
+      const until = (paths: string[]) => countRejections(paths) > savedBefore;
+      await history.snapshot({ until, timeoutMs: WAIT_MS });
+    }
+    let requests = -1;
+    let idleSince = 0;
     await this.#until(socket, "finish the turn", async () => {
-      const [rejected] = listRejected().slice(rejectedBefore);
-      if (!rejected && countReplies() === before) return false;
-      // Also after a rejection, because an agent that is stopped at work can change its conversation.
-      if ((await this.#capture(socket)).includes(BUSY)) return false;
-      if (rejected) throw new Error(`The model rejected a request. ${rejected.issue?.message ?? ""}`);
-      return true;
+      const count = this.#session.journal().length;
+      const isBusy = (await this.#capture(socket)).includes(BUSY);
+      if (isBusy || count !== requests) idleSince = performance.now();
+      requests = count;
+      return performance.now() - idleSince > IDLE_MS;
     });
+    const rejected = findRejected();
+    if (rejected) throw new Error(`The model rejected a request. ${rejected.issue?.message ?? ""}`);
   }
 
   /**

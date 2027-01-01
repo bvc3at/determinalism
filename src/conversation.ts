@@ -60,7 +60,7 @@ export interface PromptOptions {
  * What the model said. The input of a call is missing until the agent repeats the call for the first time. An
  * agent can change the form of an input before it runs the call, and then it keeps its own form.
  */
-type SaidOutput = Exclude<ModelOutput, CallOutput> | SaidCall;
+export type SaidOutput = Exclude<ModelOutput, CallOutput> | SaidCall;
 type SaidCall = Pick<CallOutput, "callId" | "tool"> & Partial<Pick<CallOutput, "input">>;
 
 /** A conversation as the agent knows it. */
@@ -75,6 +75,21 @@ interface Moment {
   native: NativeConversation;
   /** Number of outputs that the request must have in its history. */
   length: number;
+  /** The history comes from another conversation, and the request must start a new one with it. */
+  isFork?: boolean;
+}
+
+/** Where a conversation begins that the agent forks from another one. */
+export interface ForkPoint {
+  /** Number of the fork in its run, from 1. */
+  number: number;
+  /** What the model said in the other conversation until then. */
+  outputs: readonly SaidOutput[];
+  /**
+   * The conversations that the agent already has. The fork is none of them. Read only when its first request arrives,
+   * because another fork can have started a turn since this one began.
+   */
+  knownIds(): readonly string[];
 }
 
 /**
@@ -107,6 +122,8 @@ export interface ConversationOptions {
   profile: AgentProfile;
   workspace: string;
   permissions: Permissions;
+  /** Undefined for a conversation that the agent starts itself. */
+  fork?: ForkPoint | undefined;
 }
 
 /** How far one conversation with an agent has come. It serves each step once and in order. */
@@ -127,8 +144,10 @@ export class ConversationState {
   readonly #natives: NativeConversation[] = [];
   /** Where each step was served. */
   readonly #served: Moment[] = [];
+  readonly #fork: ForkPoint | undefined;
 
   constructor(options: ConversationOptions) {
+    this.#fork = options.fork;
     this.#turns = planTurns(options);
     this.#plan = this.#turns.flat();
   }
@@ -157,6 +176,16 @@ export class ConversationState {
   /** The agent's own ID of the conversation that has the last step. */
   get nativeId(): string | undefined {
     return this.#served.at(-1)?.native.id;
+  }
+
+  /** The agent's own IDs of all conversations in which it started a turn. */
+  get nativeIds(): string[] {
+    return this.#natives.flatMap(({ id }) => id ?? []);
+  }
+
+  /** What the model said so far in the conversation that has the last step. */
+  get outputs(): readonly SaidOutput[] {
+    return [...(this.#served.at(-1)?.native.outputs ?? [])];
   }
 
   /** Throws when the model has no turn for another prompt. */
@@ -193,13 +222,15 @@ export class ConversationState {
     const step = this.#plan[index];
     if (!step || this.#stopped || this.#held !== undefined) return undefined;
     if (this.#findMismatch(index, request)) return undefined;
-    let native = this.#findMoment(index, request)?.native;
-    if (!native) {
+    const moment = this.#findMoment(index, request);
+    let native = moment?.native;
+    if (!native || moment?.isFork) {
       native = { id: request.conversationId, outputs: [...request.outputs] };
       this.#natives.push(native);
-    } else if (this.hasTurns && !this.#startsTurn(index)) {
-      // The call before this step, now in the form in which the agent keeps it.
-      native.outputs[native.outputs.length - 1] = request.outputs.at(-1)!;
+    } else if (!this.#startsTurn(index)) {
+      // The call before this step, now in the form in which the agent keeps it. Without turns, nothing checked it.
+      const call = request.outputs.at(-1);
+      if (call && isSameOutput(call, native.outputs.at(-1)!)) native.outputs.splice(-1, 1, call);
     }
     this.#served.push({ native, length: native.outputs.length });
     native.outputs.push(
@@ -298,7 +329,7 @@ export class ConversationState {
     const moment = this.#findMoment(index, request);
     if (moment === undefined) return undefined;
     const { outputs, conversationId } = request;
-    const { native, length } = moment;
+    const { native, length, isFork } = moment;
     // The length first, because refuse() compares a request with every turn that was served.
     const other =
       outputs.length === length
@@ -313,11 +344,23 @@ export class ConversationState {
               `Expected: ${describeOutputs(native.outputs, length)}`),
       );
     }
+    if (isFork) return this.#findForkMismatch(conversationId);
     // Without turns, a repeated request stays one, whichever conversation repeats it.
     if (!this.hasTurns || conversationId === native.id) return undefined;
     return unexpected(
       `it has the same history, but it belongs to the conversation ${describeId(conversationId)} ` +
         `instead of ${describeId(native.id)}`,
+    );
+  }
+
+  /** The history of a fork is the one of its source, so only the ID tells them apart. */
+  #findForkMismatch(id: string | undefined): Mismatch | undefined {
+    if (id === undefined) {
+      return unexpected("it has no ID of its conversation, so nothing shows that the agent forked it");
+    }
+    if (!this.#fork!.knownIds().includes(id)) return undefined;
+    return unexpected(
+      `it comes from the conversation ${describeId(id)}, which the agent already had, and not from a new one`,
     );
   }
 
@@ -328,6 +371,10 @@ export class ConversationState {
   #findMoment(index: number, { conversationId }: ModelRequest): Moment | undefined {
     const served = this.#served[index];
     if (served) return served;
+    if (this.#fork && this.#natives.length === 0) {
+      const outputs = [...this.#fork.outputs];
+      return { native: { id: undefined, outputs }, length: outputs.length, isFork: true };
+    }
     const canChange = this.#startsTurn(index) && this.#prompts[this.#turnOf(index)]?.inAnyConversation;
     const native = canChange
       ? this.#natives.find(({ id }) => id === conversationId)
@@ -361,8 +408,11 @@ export function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function planTurns({ model, profile, workspace, permissions }: ConversationOptions): PlannedStep[][] {
-  const ids = new Set<string>();
+function planTurns(options: ConversationOptions): PlannedStep[][] {
+  const { model, profile, workspace, permissions, fork } = options;
+  // A fork repeats the calls before it in every request, so its own calls need other IDs.
+  const ids = new Set(fork?.outputs.flatMap((output) => ("text" in output ? [] : output.callId)));
+  const idPrefix = `${profile.callIdPrefix}${fork ? `fork${fork.number}_` : ""}`;
   const planTurn = (steps: readonly Step[], turn: number | undefined): PlannedStep[] => {
     const plan: PlannedStep[] = [];
     let checkpoints: string[] = [];
@@ -388,7 +438,7 @@ function planTurns({ model, profile, workspace, permissions }: ConversationOptio
       }
       // The IDs of the first turn are the ones of the same scenario on its own.
       const suffix = turn === undefined || turn === 1 ? number : `${turn}_${number}`;
-      const callId = step.id ?? `${profile.callIdPrefix}${suffix}`;
+      const callId = step.id ?? `${idPrefix}${suffix}`;
       if (ids.has(callId)) throw new SetupError(`${label}: call ID "${callId}" is already used.`);
       ids.add(callId);
       const input = toJson(call.input, label);

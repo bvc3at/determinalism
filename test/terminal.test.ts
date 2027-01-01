@@ -156,6 +156,19 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
     assert.equal(existsSync(join(terminal.artifacts.workspace, "ran.txt")), false);
   });
 
+  for (const mode of ["asks-again", "asks-again-later"]) {
+    test(`deny() is over only when the agent is idle and asks nothing, mode "${mode}"`, async (t) => {
+      const terminal = await open(t, mode, { permissions: "ask" });
+      await terminal.send("Go");
+      await terminal.deny();
+      assert.match(await terminal.screen(), /■ Conversation interrupted/);
+      await terminal.ready({ timeoutMs: 5_000 });
+      const { issues } = await terminal.close();
+      assert.deepEqual(codes(issues), ["missing-step"]);
+      assert.equal(existsSync(join(terminal.artifacts.workspace, "ran.txt")), false);
+    });
+  }
+
   test("a request for a title does not answer a question", async (t) => {
     const options: Partial<TerminalOptions> = { permissions: "ask" };
     const [granted, denied] = await Promise.all([
@@ -442,7 +455,10 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
     const sent = await Promise.allSettled([terminal.send("Go"), terminal.send("Go on")]);
     const rejected = sent.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
     assert.equal(rejected.length, 1);
-    assert.match(String(rejected[0]), /only one of send\(\), stop\(\) and resume\(\) at a time/);
+    assert.match(
+      String(rejected[0]),
+      /only one of send\(\), stop\(\), resume\(\) and fork\(\) at a time/,
+    );
     await terminal.expect("ALL-DONE");
     await terminal.finish();
   });
@@ -963,7 +979,9 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
 
     // The session goes on without a process.
     assert.deepEqual(served(terminal), ["1.1", "1.2"]);
-    assert.deepEqual(await terminal.history.snapshot(), []);
+    const paths = await terminal.history.snapshot();
+    assert.equal(paths.length, 1);
+    assert.equal(readFileSync(paths[0]!, "utf8").trim().split("\n").length, 1);
     const isStopped = /^Error: The agent is stopped\. Call resume\(\) to start it again\.$/;
     const uses = [
       () => terminal.ready(),
@@ -1084,13 +1102,19 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
     await assert.rejects(terminal.stop(), /can stop only after a turn/);
     await assert.rejects(terminal.resume(), /The agent still runs\. Call stop\(\) before resume\(\)/);
     const sent = terminal.send("Go");
-    await assert.rejects(terminal.stop(), /only one of send\(\), stop\(\) and resume\(\) at a time/);
+    await assert.rejects(
+      terminal.stop(),
+      /only one of send\(\), stop\(\), resume\(\) and fork\(\) at a time/,
+    );
     await sent;
     // The turn goes on, and stop() waits for its end.
     await terminal.stop();
     assert.deepEqual(served(terminal), ["1.1", "1.2"]);
     const resumed = terminal.resume();
-    await assert.rejects(terminal.send("Go"), /only one of send\(\), stop\(\) and resume\(\) at a time/);
+    await assert.rejects(
+      terminal.send("Go"),
+      /only one of send\(\), stop\(\), resume\(\) and fork\(\) at a time/,
+    );
     await resumed;
     await play(terminal);
     await terminal.finish();

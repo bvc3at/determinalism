@@ -201,12 +201,25 @@ export interface OwnedProcess {
 
 /**
  * Finds the process with this ID, but only when it leads its own group and works inside the directory. An ID that
- * another library reported can be wrong, or belong to another process by now.
+ * another library reported can be wrong, or belong to another process by now. Another launch of the run can work in the
+ * same sandbox, so a process that can belong to a live launch is never the new launcher. But a launch
+ * does not know all its processes. So with a `sandboxRoot`, `directory` is one that nobody else works in, and the process
+ * must work exactly there.
  */
-export async function findLeader(pid: number, directory: string): Promise<ProcessInfo | undefined> {
+export async function findLeader(
+  pid: number,
+  directory: string,
+  sandboxRoot?: string,
+): Promise<ProcessInfo | undefined> {
   // A list that lacks information can only miss the process, so the caller then takes no responsibility.
   const processes = await listProcesses(() => {});
-  return processes.find((info) => info.pid === pid && info.pgid === pid && isInside(info, directory));
+  const isThere = (info: LiveProcess) =>
+    sandboxRoot === undefined ? isInside(info, directory) : info.cwd === directory;
+  const leader = processes.find((info) => info.pid === pid && info.pgid === pid && isThere(info));
+  if (!leader) return undefined;
+  for (const tracker of running)
+    if (await tracker.canOwn(leader, sandboxRoot ?? directory)) return undefined;
+  return leader;
 }
 
 /**
@@ -385,12 +398,34 @@ class ProcessTracker {
   }
 
   /**
+   * Tells whether this process belongs to the launch. It can have started after the last list, so a launch in the same
+   * sandbox looks again. Without a new list that has the process, it can belong to it.
+   */
+  async canOwn(info: ProcessInfo, sandboxRoot: string): Promise<boolean> {
+    if (this.#isKnown(info)) return true;
+    if (this.#launch.sandboxRoot !== sandboxRoot) return false;
+    try {
+      const { processes } = await this.#find(newBudget(), false);
+      const isListed = processes.some(
+        (now) => identityOf(now) === identityOf(info) && now.pgid === info.pgid,
+      );
+      return !isListed || this.#isKnown(info);
+    } catch {
+      return true;
+    }
+  }
+
+  /**
    * Remembers the processes of the launch. After the end of their parent, nothing leads to them any more. Returns
    * false when the system did not list them.
    */
   async track(budget = newBudget()): Promise<boolean> {
+    this.#listed = undefined;
+    this.#uncertain = [];
     try {
-      await this.#find(budget);
+      const { listed, uncertain } = await this.#find(budget, true);
+      this.#listed = listed;
+      this.#uncertain = uncertain;
       return true;
     } catch (error) {
       this.#problem = (error as Error).message;
@@ -475,11 +510,15 @@ class ProcessTracker {
     return this.#known.get(identityOf(info))?.pgid === info.pgid;
   }
 
-  /** Lists the live processes of the launch, and notes those that only could belong to it. */
-  async #find(budget: CheckBudget): Promise<void> {
+  /**
+   * Lists the live processes of the launch, and those in the sandbox that only could belong to it. `asksSiblings` is false
+   * in the answer to a sibling, which must not ask back.
+   */
+  async #find(
+    budget: CheckBudget,
+    asksSiblings: boolean,
+  ): Promise<{ processes: ProcessInfo[]; listed: ProcessInfo[]; uncertain: number[] }> {
     const { leader, isRunning, sandboxRoot } = this.#launch;
-    this.#listed = undefined;
-    this.#uncertain = [];
     const wasRunning = isRunning?.();
     let processes = await listProcesses((reason) => (this.#problem = reason));
     const isStillRunning = isRunning?.();
@@ -532,17 +571,47 @@ class ProcessTracker {
       addDescendants(owned, orphans, processes, budget);
     }
 
-    this.#report(processes.filter(isCandidate), orphans, budget);
     // A member that could not be read can still prove the group later. Each signal needs a new proof anyway.
     if (this.#isReused || (!isProven && !isUnclear)) this.#group = undefined;
     const listed = processes.filter(({ pid }) => owned.has(pid));
     for (const info of listed) this.#known.set(identityOf(info), info);
-    this.#listed = listed;
+    const unclaimed = await this.#withoutSiblings(processes.filter(isCandidate), budget, asksSiblings);
+    return { processes, listed, uncertain: this.#report(unclaimed, orphans, budget) };
   }
 
-  /** Notes the processes that can belong to the launch without any proof. Those that ended meanwhile do not matter. */
-  #report(candidates: readonly LiveProcess[], orphans: ReadonlySet<number>, budget: CheckBudget): void {
+  /**
+   * Leaves out what another launch of the same run proves to be its own. Two conversations of a run work in one sandbox
+   * at the same time, and neither of them is a leftover of the other.
+   */
+  async #withoutSiblings(
+    candidates: LiveProcess[],
+    budget: CheckBudget,
+    asks: boolean,
+  ): Promise<LiveProcess[]> {
+    const { sandboxRoot } = this.#launch;
+    let unclaimed = candidates;
+    for (const sibling of running) {
+      if (sibling === this || !sandboxRoot || sibling.#launch.sandboxRoot !== sandboxRoot) continue;
+      const claim = () => (unclaimed = unclaimed.filter((info) => !sibling.#isKnown(info)));
+      claim();
+      if (!asks || unclaimed.length === 0) continue;
+      // It can have started something since its own last list. Without a new list, that stays uncertain.
+      await sibling.#find(budget, false).then(claim, () => undefined);
+    }
+    return unclaimed;
+  }
+
+  /**
+   * Notes the processes that can belong to the launch without any proof, and returns those that work in the sandbox. Those
+   * that ended meanwhile do not matter.
+   */
+  #report(
+    candidates: readonly LiveProcess[],
+    orphans: ReadonlySet<number>,
+    budget: CheckBudget,
+  ): number[] {
     const { leader, sandboxRoot } = this.#launch;
+    const uncertain: number[] = [];
     const unreadable = new Set<number>();
     const pids = candidates.map(({ pid }) => pid);
     const alive = new Map(
@@ -555,10 +624,11 @@ class ProcessTracker {
       const isForeign = this.#isReused && now?.ppid === leader;
       if (info.pgid === leader && !this.#isReused) this.#unprovenMembers.add(info.pid);
       else if (isInside(info, sandboxRoot)) {
-        this.#uncertain.push(info.pid);
+        uncertain.push(info.pid);
         if (orphans.has(info.pid)) this.#uncertainOrphans.add(identityOf(info));
       } else if (orphans.has(info.pid) && !isForeign) this.#lostChildren.add(info.pid);
     }
+    return uncertain;
   }
 
   /** Finds the processes with the ID of the launch. One that cannot be checked in time stays uncertain. */

@@ -4,7 +4,14 @@
 // SCRIPTED_TUI selects the behavior. The default is a correct run.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -13,35 +20,54 @@ if (process.argv.includes("--version")) {
   process.exit(0);
 }
 
-const mode = process.env.SCRIPTED_TUI ?? "correct";
+/** Like the real CLI, it continues or copies a conversation only by its ID. */
+const [command, sourceId] = process.argv.slice(2);
+const isResumed = command === "resume";
+const isFork = command === "fork";
+// A mode that starts with "fork-" changes only the process that forks.
+const chosen = process.env.SCRIPTED_TUI ?? "correct";
+const mode = chosen.startsWith("fork-") ? (isFork ? chosen.slice(5) : "correct") : chosen;
 const config = readFileSync(join(process.env.CODEX_HOME, "config.toml"), "utf8");
-const endpoint = `${/^base_url = "(.+)"$/m.exec(config)[1]}/responses`;
+const setting = process.argv.find((arg) => arg.startsWith("model_providers.determinalism.base_url="));
+const baseUrl = setting ? JSON.parse(setting.slice(setting.indexOf("=") + 1)) : undefined;
+const endpoint = `${baseUrl ?? /^base_url = "(.+)"$/m.exec(config)[1]}/responses`;
 writeFileSync("environment.json", JSON.stringify(process.env));
 writeFileSync("arguments.json", JSON.stringify(process.argv.slice(2)));
 writeFileSync("pid.json", JSON.stringify(process.pid));
 appendFileSync(
   "processes.jsonl",
-  `${JSON.stringify({ pid: process.pid, args: process.argv.slice(2) })}\n`,
+  `${JSON.stringify({ pid: process.pid, args: process.argv.slice(2), sourceIsSaved: existsSync("saved.txt") })}\n`,
 );
 
-/** Like the real CLI, it continues a conversation only by its ID. */
-const [command, resumedId] = process.argv.slice(2);
 const fileOf = (id) => join(process.env.CODEX_HOME, `${id}.json`);
-const isResumed = command === "resume";
-if (isResumed && (mode === "cannot-resume" || !existsSync(fileOf(resumedId)))) {
-  console.log(`No conversation with the ID ${resumedId}`);
+const sessions = join(process.env.CODEX_HOME, "sessions");
+const isContinued = isResumed || isFork;
+if (isContinued && (mode === "cannot-resume" || !existsSync(fileOf(sourceId)))) {
+  console.log(`No conversation with the ID ${sourceId}`);
   process.exit(4);
 }
+// Like an agent that gets the right ID and still copies another conversation.
+const other =
+  mode === "copies-another" &&
+  readdirSync(process.env.CODEX_HOME).find(
+    (name) => /^[\w-]{36}\.json$/.test(name) && name !== `${sourceId}.json`,
+  );
+const source = other ? join(process.env.CODEX_HOME, other) : fileOf(sourceId);
 const saved =
-  isResumed && mode !== "resumes-fresh"
-    ? JSON.parse(readFileSync(fileOf(resumedId), "utf8"))
+  isContinued && !["resumes-fresh", "starts-fresh"].includes(mode)
+    ? JSON.parse(readFileSync(source, "utf8"))
     : undefined;
-const id = saved && mode !== "resumes-copy" ? resumedId : randomUUID();
+const keepsId = isResumed ? mode !== "resumes-copy" : mode === "keeps-id";
+// An agent can also give the same new ID to every fork.
+const newId = mode === "shares-id" ? "00000000-0000-4000-8000-000000000001" : randomUUID();
+const id = saved && keepsId ? sourceId : newId;
 
 // The banner has the words that the tests also expect as new output.
 const conversation = saved?.conversation ?? ["  Scripted TUI. An earlier session ended with ALL-DONE."];
 /** What the agent sends to the model again in every request. */
 const history = saved?.history ?? [];
+// The history without its last turn, as from a transcript that was not complete.
+if (mode === "misses-turn") history.splice(history.findLastIndex(({ role }) => role === "user"));
 let turn = saved?.turn ?? 0;
 let isBusy = false;
 let input = "";
@@ -90,12 +116,32 @@ async function send(messages, tools = commands, threadId = id) {
     }),
   });
   const body = await response.json();
+  responseId = body.id;
   if (!response.ok) throw new Error(`model error ${response.status}: ${body.error.message}`);
   return body.output;
 }
 
 const user = (content) => ({ role: "user", content });
 let answer;
+/** ID of the last response of the model. */
+let responseId;
+
+/** Writes the last turn to the transcript. */
+async function save() {
+  if (mode === "never-saves") return;
+  const line = JSON.stringify({ type: "turn", id, turn, responseId });
+  const file = join(sessions, `rollout-${id}.jsonl`);
+  mkdirSync(sessions, { recursive: true });
+  // The first turn is saved at once, so that only the last reply can be missing later.
+  if (mode === "saves-late" && turn > 1) {
+    await delay(500);
+    // A line that is not complete.
+    appendFileSync(file, line);
+    await delay(1_000);
+    writeFileSync("saved.txt", "");
+    appendFileSync(file, "\n");
+  } else appendFileSync(file, `${line}\n`);
+}
 
 async function submit(prompt) {
   turn += 1;
@@ -141,6 +187,7 @@ async function submit(prompt) {
       draw();
       if (["finishes-late", "looks-idle"].includes(mode)) await delay(600);
       writeFileSync(fileOf(id), JSON.stringify({ conversation, history, turn }));
+      void save();
       isBusy = false;
       draw();
       return;
@@ -165,6 +212,19 @@ async function run(call) {
     // Real agents ignore keys for a moment after the question appears.
     const listensAt = Date.now() + (mode === "late-title" ? 1_500 : 250);
     draw();
+    if (mode.startsWith("asks-again")) {
+      // The first key has no effect, except that the agent draws its question again.
+      await new Promise((resolve) => (answer = resolve));
+      const again = question.toSpliced(1, 0, "  Reason: Scripted command");
+      if (mode === "asks-again-later") {
+        question = undefined;
+        answer = () => {};
+        draw();
+        await delay(600);
+      }
+      question = again;
+      draw();
+    }
     const approved = await new Promise(
       (resolve) => (answer = (key) => Date.now() > listensAt && resolve(key === "\r")),
     );
@@ -231,6 +291,11 @@ process.stdout.write("\x1b[?1049h\x1b[?2004h");
 if (mode === "ends-at-once") {
   console.log("no terminal for you");
   process.exit(3);
+}
+if (mode === "helps") {
+  // A helper in its own session that works in the workspace, such as a language server.
+  const { pid } = spawn("sleep", ["120"], { detached: true, stdio: "ignore" });
+  appendFileSync("helpers.jsonl", `${pid}\n`);
 }
 if (mode.endsWith("detaches")) {
   // A command in its own session that also left the workspace.

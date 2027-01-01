@@ -70,11 +70,12 @@ turn and reject a conversation.
   replies of the model there, in the same order. A call must keep its tool and its input.
   A repeated request, a late result or a new conversation does not start or continue a turn, even when all
   texts are the same. The agent can continue its conversation [after a restart](terminal.md#restart-the-agent).
+  A [fork](terminal.md#fork-the-conversation) begins a new conversation with the history of the one before.
   Your own program can also start a turn [in another conversation](external.md#several-conversations), or in a new
   one, when it says which replies must be there.
 - **Call IDs.** A call ID is unique in the whole conversation. Leave out `id` in a turn that you use more than
   once. The generated IDs of the first turn are the same as those of the scenario on its own. Later turns also
-  have the number of the turn in them.
+  have the number of the turn in them, and those of a fork have the number of the fork.
 - **Results.** In the journal and in issues, `turn` and `step` name the position, both from 1. The journal record
   of a rejected request has the reason in `issue`. `conversationId` is the ID that the agent gave to its
   conversation. A scenario on its own has only `step`, and its reasons are only in the issues of the result.

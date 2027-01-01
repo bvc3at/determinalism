@@ -77,7 +77,7 @@ export const claudeProfile: AgentProfile = {
       "--output-format",
       "json",
       // Also in settings.json, but the arguments of the caller can exclude the user settings.
-      ...(tools.length > 0 ? [`--allowedTools=${tools.join(",")}`] : []),
+      ...allowTools(tools),
       ...extraArgs,
       "--",
       prompt,
@@ -104,8 +104,17 @@ export const claudeProfile: AgentProfile = {
     denyKey: "Escape",
     quitKeys: ["Ctrl+C", "Ctrl+C", "Ctrl+C"],
     resumeArgs: (conversationId, args) => ["--resume", conversationId, ...args],
+    forkArgs: (conversationId, args) => ["--resume", conversationId, "--fork-session", ...args],
+    connect: ({ modelUrl, tools, permissions }) => ({
+      env: { ANTHROPIC_BASE_URL: modelUrl },
+      args: permissions === "scenario" ? allowTools(tools) : [],
+    }),
   },
 };
+
+function allowTools(tools: readonly string[]): string[] {
+  return tools.length > 0 ? [`--allowedTools=${tools.join(",")}`] : [];
+}
 
 /** The field for the user has a JSON object, and one of its members is the ID of the session. */
 function findSessionId(body: unknown): string | undefined {

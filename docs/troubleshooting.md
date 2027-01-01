@@ -12,8 +12,8 @@ To keep the files of a test in a known place, set `artifactsDir` to a new direct
 
 ## Setup errors
 
-A `SetupError` means the main run did not start. The CLI may have run with `--version`. After `resume()` in a terminal,
-it means that the new process of the agent did not start.
+A `SetupError` means the main run did not start. The CLI may have run with `--version`. After `resume()` or `fork()` in a
+terminal, it means that the new process of the agent did not start.
 
 | Message | Cause |
 | --- | --- |
@@ -21,7 +21,7 @@ it means that the new process of the agent did not start.
 | `"… --version" failed` | The executable exists but does not work. Run the same command in a terminal |
 | `has no native tool for` | The agent has no such tool. Codex supports `shell` and `tool` steps. See [Steps](scenarios.md#steps) |
 | `"env" cannot replace` | The variable isolates the run. See [Environment](isolation.md#environment) |
-| `Cannot start the terminal` | The terminal driver failed, or reported no process in time. `resume()` can be called again |
+| `Cannot start the terminal` | The terminal driver failed, or reported no process in time. With `which is not the launcher`, it reported a process that the library could not verify within 5 seconds, because it is another one or the system did not list it completely. `resume()` and `fork()` can be called again |
 | `The artifact directory … is not empty` | Every run needs its own directory |
 
 ## Issue codes
@@ -38,8 +38,9 @@ really said. The agent then lost, changed or shortened its history, or it is ano
 `its earlier replies do not include`, the request came from a conversation without the
 [expected history](external.md#several-conversations). A text `which must not be there` is one from `excludes` that an
 earlier reply has. With `it has the same history, but it belongs to the conversation`, all replies are right, but the
-request has another ID or none, for example because it comes from a copy. `conversationId` in the journal tells which
-conversation it was.
+request has another ID or none, for example because it comes from a copy. With `it comes from the conversation … which
+the agent already had`, the agent used an existing conversation instead of [forking](terminal.md#fork-the-conversation)
+it. `conversationId` in the journal tells which conversation it was.
 
 | Code | Meaning | What to check |
 | --- | --- | --- |

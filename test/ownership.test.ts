@@ -2,10 +2,20 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { test } from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { ownProcess, type ProcessOptions, runProcess } from "../src/process.ts";
+import { TerminalLaunch } from "../src/launch.ts";
+import {
+  findLeader,
+  type OwnedProcess,
+  ownProcess,
+  type ProcessOptions,
+  runProcess,
+} from "../src/process.ts";
 import {
   AGENT,
   COMMAND,
@@ -716,3 +726,257 @@ for (const how of ["the time limit", "an interruption"]) {
     assert.deepEqual(system.signals.slice(count), []);
   });
 }
+
+// Two launches in the same sandbox, such as an agent and its fork.
+
+const SIBLING: Row = { ...AGENT, pid: 8_000_020, pgid: 8_000_020, start: "300", launch: "sibling" };
+const SIBLING_CHILD: Row = { ...SIBLING, pid: 8_000_021, ppid: SIBLING.pid, start: "310" };
+/** In a session of its own. */
+const SIBLING_HELPER: Row = { ...SIBLING_CHILD, pid: 8_000_022, pgid: 8_000_022, start: "320" };
+
+test("a live launch in the same sandbox is neither stopped nor reported", { skip }, async (t) => {
+  const system = mockSystem(t, AGENT, SIBLING, SIBLING_CHILD);
+  const owned = ownProcess(AGENT, ROOT, LAUNCH_ID);
+  const sibling = ownProcess(SIBLING, ROOT, "sibling");
+  system.onSignal = (target) =>
+    (system.rows = system.rows.filter(({ pid }) => pid !== Math.abs(target)));
+  // The sibling started both of its processes after its own last list.
+  system.rows.push(SIBLING_HELPER);
+  assert.deepEqual(await owned.release(), []);
+  assert.deepEqual(targetsOf(system.signals), [-GROUP]);
+  system.signals.length = 0;
+  assert.deepEqual(await sibling.release(), []);
+  assert.deepEqual(targetsOf(system.signals), [-SIBLING.pid, SIBLING_CHILD.pid, SIBLING_HELPER.pid]);
+});
+
+test("a helper of a sibling stays its own after its parent ended", { skip }, async (t) => {
+  const system = mockSystem(t, AGENT, SIBLING, SIBLING_HELPER);
+  const owned = ownProcess(AGENT, ROOT, LAUNCH_ID);
+  const sibling = ownProcess(SIBLING, ROOT, "sibling");
+  await sibling.track();
+  system.rows = [{ ...SIBLING_HELPER, ppid: 1, launch: "none" }];
+  assert.deepEqual(await owned.release(), []);
+  assert.deepEqual(system.signals, []);
+  system.onSignal = (target) =>
+    (system.rows = system.rows.filter(({ pid }) => pid !== Math.abs(target)));
+  assert.deepEqual(await sibling.release(), []);
+  assert.deepEqual(targetsOf(system.signals), [SIBLING_HELPER.pid]);
+  assert.deepEqual(system.rows, []);
+});
+
+test("a watcher next to two launches is reported by both", { skip }, async (t) => {
+  const system = mockSystem(t, SIBLING, WATCHER);
+  const owned = ownProcess(AGENT, ROOT, LAUNCH_ID);
+  const sibling = ownProcess(SIBLING, ROOT, "sibling");
+  system.onSignal = (target) =>
+    (system.rows = system.rows.filter(({ pid }) => pid !== Math.abs(target)));
+  assert.deepEqual(await owned.release(), [leftover(unprovenInside(WATCHER.pid))]);
+  assert.deepEqual(system.signals, []);
+  assert.deepEqual(await sibling.release(), [leftover(unprovenInside(WATCHER.pid))]);
+  assert.deepEqual(targetsOf(system.signals), [-SIBLING.pid]);
+});
+
+for (const [what, later] of [
+  ["a later process with the ID of a sibling", { ...SIBLING, start: "994", launch: "none" }],
+  ["a sibling that is already released", SIBLING],
+] as const) {
+  test(`${what} is reported`, { skip }, async (t) => {
+    const system = mockSystem(t);
+    const owned = ownProcess(AGENT, ROOT, LAUNCH_ID);
+    const sibling = ownProcess(SIBLING, ROOT, "sibling");
+    if (later === SIBLING) await sibling.release();
+    system.rows = [later];
+    assert.deepEqual(await owned.release(), [leftover(unprovenInside(SIBLING.pid))]);
+    assert.deepEqual(system.signals, []);
+    system.rows = [];
+    await sibling.release();
+  });
+}
+
+test("a launch in another sandbox proves nothing here", { skip }, async (t) => {
+  const system = mockSystem(t, WATCHER);
+  const owned = ownProcess(AGENT, ROOT, LAUNCH_ID);
+  const other = ownProcess(WATCHER, "/imaginary/other", "other");
+  assert.deepEqual(await owned.release(), [leftover(unprovenInside(WATCHER.pid))]);
+  assert.deepEqual(system.signals, []);
+  system.rows = [];
+  await other.release();
+});
+
+test("a reported launcher is refused when it can belong to a sibling", { skip }, async (t) => {
+  const system = mockSystem(t, SIBLING, SIBLING_HELPER, WATCHER);
+  const sibling = ownProcess(SIBLING, ROOT, "sibling");
+  // The sibling has made no list yet, so it does not know its helper.
+  assert.equal(await findLeader(SIBLING_HELPER.pid, ROOT), undefined);
+  assert.equal((await findLeader(WATCHER.pid, ROOT))?.pid, WATCHER.pid);
+  // The list of the sibling fails after the first one.
+  let lists = 0;
+  system.beforeList = async () => {
+    lists += 1;
+    if (lists > 1) throw new Error("no list");
+  };
+  assert.equal(await findLeader(WATCHER.pid, ROOT), undefined);
+  assert.equal(lists, 2);
+  assert.deepEqual(system.signals, []);
+  system.beforeList = async () => {};
+  system.rows = [];
+  await sibling.release();
+});
+
+// The driver reports a helper of a live sibling by mistake.
+
+/** Lost its parent. Only its environment can still lead to the sibling. */
+const LOST_HELPER: Row = { ...SIBLING_HELPER, ppid: 1 };
+/** Nothing leads to the sibling any more. */
+const UNKNOWN_HELPER: Row = { ...LOST_HELPER, launch: "none" };
+
+const unreadable = () => Object.assign(new Error("synthetic failure"), { code: "EIO" });
+
+/** Counts the lists, and fails in the second one. Returns how often it failed. */
+function failSecondList(system: ReturnType<typeof mockSystem>, pid?: number): () => number {
+  let lists = 0;
+  let failures = 0;
+  const fail = () => {
+    failures += 1;
+    throw unreadable();
+  };
+  system.beforeList = async () => {
+    lists += 1;
+    if (lists === 2 && pid === undefined) fail();
+  };
+  system.beforeStat = async (each) => {
+    if (lists === 2 && each === pid) fail();
+  };
+  return () => failures;
+}
+
+/** Forgets the processes, so that the launches can be released without a wait. */
+async function forget(system: ReturnType<typeof mockSystem>, ...launches: (OwnedProcess | undefined)[]) {
+  system.beforeList = system.beforeStat = async () => {};
+  system.rows = [];
+  for (const each of launches) await each?.release();
+}
+
+for (const [what, pid] of [
+  ["fails", undefined],
+  ["lacks it", LOST_HELPER.pid],
+] as const) {
+  test(`a reported helper is refused when the second list ${what}`, { skip }, async (t) => {
+    const system = mockSystem(t, SIBLING, LOST_HELPER);
+    const sibling = ownProcess(SIBLING, ROOT, "sibling");
+    try {
+      const failures = failSecondList(system, pid);
+      assert.equal(await findLeader(LOST_HELPER.pid, ROOT), undefined);
+      assert.equal(failures(), 1);
+      // The next lists are complete, so the sibling knows it now.
+      assert.equal(await findLeader(LOST_HELPER.pid, ROOT), undefined);
+      assert.deepEqual(system.signals, []);
+    } finally {
+      await forget(system, sibling);
+    }
+  });
+}
+
+/** Starts a launch with a driver that reports this process. `workIn` tells in which directory the driver started it. */
+async function startWith(t: TestContext, pid: number, workIn: (directory: string) => void = () => {}) {
+  const scratch = mkdtempSync(join(tmpdir(), "determinalism-launch-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const tui = {
+    run: async (_file: string, _args: string[], { cwd }: { cwd: string }) => {
+      workIn(cwd);
+      return { shell_pid: pid, recording: null };
+    },
+    closeQuiet: async () => {},
+  };
+  const launch = { command: "/nonexistent/synthetic", args: [], env: {}, cwd: WORKSPACE };
+  const size = { cols: 80, rows: 24 };
+  return TerminalLaunch.start(tui as never, launch as never, { root: ROOT, scratch } as never, size);
+}
+
+for (const how of ["release", "kill"] as const) {
+  for (const [what, helper, failing] of [
+    ["the second list lacks", LOST_HELPER, LOST_HELPER.pid],
+    ["nothing leads to the sibling from", UNKNOWN_HELPER, undefined],
+  ] as const) {
+    test(`a ${how} of a launch never reaches a helper when ${what} it`, { skip }, async (t) => {
+      const system = mockSystem(t, SIBLING, helper);
+      const sibling = ownProcess(SIBLING, ROOT, "sibling");
+      if (failing) failSecondList(system, failing);
+      let wrong: TerminalLaunch | undefined;
+      try {
+        const error = await startWith(t, helper.pid).then(
+          (launch) => {
+            wrong = launch;
+          },
+          (reason: Error) => reason,
+        );
+        system.onSignal = (target) =>
+          (system.rows = system.rows.filter(({ pid }) => pid !== Math.abs(target)));
+        // What a session does with a launch that it got. Every signal is recorded instead of sent.
+        await wrong?.owned.track();
+        if (how === "kill") wrong?.owned.kill(false);
+        else await wrong?.owned.release();
+        assert.deepEqual(system.signals, []);
+        assert.match(String(error?.message), /reported the process 8000022, which is not the launcher/);
+      } finally {
+        await forget(system, wrong?.owned, sibling);
+      }
+    });
+  }
+
+  test(`a ${how} of a sibling never reaches a process that was refused without a proof`, {
+    skip,
+  }, async (t) => {
+    const system = mockSystem(t, SIBLING, UNKNOWN_HELPER);
+    const sibling = ownProcess(SIBLING, ROOT, "sibling");
+    try {
+      const failures = failSecondList(system, UNKNOWN_HELPER.pid);
+      assert.equal(await findLeader(UNKNOWN_HELPER.pid, ROOT), undefined);
+      assert.equal(failures(), 1);
+      system.onSignal = (target) =>
+        (system.rows = system.rows.filter(({ pid }) => pid !== Math.abs(target)));
+      await sibling.track();
+      if (how === "kill") sibling.kill(false);
+      else await sibling.release();
+      assert.ok(system.signals.length > 0);
+      assert.ok(system.signals.every(([target]) => Math.abs(target) === SIBLING.pid));
+    } finally {
+      await forget(system, sibling);
+    }
+  });
+}
+
+test("a launcher in its own directory is accepted after a list that missed it", { skip }, async (t) => {
+  const launcher: Row = { ...WATCHER, ppid: process.pid, launch: "none" };
+  const system = mockSystem(t, SIBLING, LOST_HELPER, launcher);
+  const sibling = ownProcess(SIBLING, ROOT, "sibling");
+  let launch: TerminalLaunch | undefined;
+  try {
+    const failures = failSecondList(system, launcher.pid);
+    let directory = "";
+    launch = await startWith(t, launcher.pid, (cwd) => {
+      directory = cwd;
+      launcher.cwd = cwd;
+    });
+    assert.deepEqual([launch.pid, failures()], [launcher.pid, 1]);
+    assert.notEqual(directory, WORKSPACE);
+    system.onSignal = (target) =>
+      (system.rows = system.rows.filter(({ pid }) => pid !== Math.abs(target)));
+    assert.deepEqual(await launch.owned.release(), []);
+    assert.deepEqual(targetsOf(system.signals), [-launcher.pid]);
+  } finally {
+    await forget(system, launch?.owned, sibling);
+  }
+});
+
+test("only the exact directory of a start proves its launcher", { skip }, async (t) => {
+  const directory = `${ROOT}/scratch/launch-1`;
+  const system = mockSystem(t);
+  for (const cwd of [`${directory}/below`, `${directory}-2`, `${ROOT}/scratch`, WORKSPACE, undefined]) {
+    system.rows = [{ ...WATCHER, ...(cwd && { cwd }) }];
+    if (cwd === undefined) delete system.rows[0]!.cwd;
+    assert.equal(await findLeader(WATCHER.pid, directory, ROOT), undefined, cwd);
+  }
+  system.rows = [{ ...WATCHER, cwd: directory }];
+  assert.equal((await findLeader(WATCHER.pid, directory, ROOT))?.pid, WATCHER.pid);
+});

@@ -1,4 +1,4 @@
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { copyTree, isMissing, listTranscripts } from "./artifacts.ts";
@@ -96,6 +96,24 @@ export function createSnapshots(source: string, target: string): TakeSnapshot {
       await rm(next, { recursive: true, force: true });
     }
   };
+}
+
+/**
+ * Tells whether a transcript has a complete line with this text. The format of the lines does not matter, so the text
+ * must be one that nothing else contains.
+ */
+export async function hasLineWith(directory: string, text: string): Promise<boolean> {
+  try {
+    for (const path of await listTranscripts(directory)) {
+      const content = await readFile(path);
+      const index = content.indexOf(text);
+      if (index !== -1 && content.includes("\n", index)) return true;
+    }
+  } catch (error) {
+    // The agent has not written anything yet, or it replaced a file.
+    if (!isMissing(error)) throw error;
+  }
+  return false;
 }
 
 /** Copies a directory that changes at the same time. Returns false when a file disappeared meanwhile. */
