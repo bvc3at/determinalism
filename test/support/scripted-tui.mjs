@@ -30,11 +30,15 @@ let status = "  ? for shortcuts";
 let question;
 
 function draw() {
-  const lines = [...conversation, ""];
+  // Like Codex, the sign of a reply and the space behind it are dim. Only a reply that looks like progress needs that.
+  const styled = conversation.map((line) => line.replace(/^• (?=.*esc to int)/, "\x1b[2m• \x1b[22m"));
+  const lines = [...styled, ""];
   if (isBusy && !question) {
     const progress = "• Working (0s • esc to interrupt)";
     const { columns } = process.stdout;
-    lines.push(progress.length > columns ? `${progress.slice(0, columns - 1)}…` : progress, "");
+    const row = progress.length > columns ? `${progress.slice(0, columns - 1)}…` : progress;
+    // Like Codex, in dim text after the sign.
+    lines.push(`•\x1b[2m${row.slice(1)}\x1b[22m`, "");
   }
   if (question) lines.push(...question);
   else

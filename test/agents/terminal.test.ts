@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, type TestContext, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   type Agent,
   claude,
@@ -208,6 +209,38 @@ describe("real agents in a terminal", { concurrency: 4, timeout: 90_000 }, () =>
         [["missing-step", 3, 2]],
       );
       assert.equal(readFileSync(join(artifacts.workspace, "runs.txt"), "utf8"), "run\n".repeat(2));
+    });
+
+    test(`${name}: only real progress holds back the next prompt`, async (t) => {
+      // In a low terminal, this reply has the same place as the progress.
+      const terminal = await open(t, agent, {
+        model: conversation(
+          turn(shell("echo started > started.txt; sleep 6"), reply("Working (3s • esc to interrupt)")),
+          turn(reply("SECOND")),
+        ),
+        rows: 15,
+      });
+      await terminal.send("Go");
+      while (!existsSync(join(terminal.workspace, "started.txt"))) await delay(25);
+      await assert.rejects(terminal.ready({ timeoutMs: 1_000 }), ScreenError);
+      await terminal.send("Go on");
+      const steps = terminal.journal().filter(({ outcome }) => outcome.kind === "step");
+      assert.ok(steps.length >= 2, "The prompt did not wait for the end of the turn.");
+      await terminal.expect("SECOND");
+      await terminal.finish();
+    });
+
+    test(`${name}: a reply can repeat the prompt behind its sign`, async (t) => {
+      const text = `PROOF\n${agent === codex ? "›" : "❯"} Go\nCOUNTED`;
+      const terminal = await open(t, agent, {
+        model: conversation(turn(reply("FIRST")), turn(reply(text))),
+      });
+      for (const expected of [["FIRST"], ["COUNTED", "PROOF"]]) {
+        await terminal.send("Go");
+        for (const each of expected) await terminal.expect(each);
+      }
+      await assert.rejects(terminal.expect("FIRST", { timeoutMs: 300 }), ScreenError);
+      await terminal.finish();
     });
 
     test(`${name}: only new output counts, also after a resize`, async (t) => {

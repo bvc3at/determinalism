@@ -278,11 +278,15 @@ class AgentTerminal implements Terminal {
     const entered = this.#findPrompt(this.#launch.last.lines);
     await this.#input(() => this.tui.press("Enter"), limit);
     let completed: number | undefined;
-    const isSubmitted = (screen: Screen) => {
+    const isSubmitted = async (screen: Screen) => {
       const now = this.#findPrompt(screen.lines);
       if (this.#isNewPrompt(now, idle) && this.#isNewPrompt(now, entered)) return true;
       // A short turn can end between two reads and look the same as the turn before.
-      if (!server.isTurnComplete() || !this.#isIdle(screen)) return false;
+      if (!server.isTurnComplete() || !(await this.#isIdle(screen, limit))) {
+        // The agent can look idle for a moment before it goes on, so only the time without a break counts.
+        completed = undefined;
+        return false;
+      }
       completed ??= performance.now();
       return idle.end !== undefined && performance.now() - completed > STABLE_MS;
     };
@@ -452,13 +456,34 @@ class AgentTerminal implements Terminal {
   async #untilReady(limit: Limit): Promise<void> {
     await this.#until(
       "accept a prompt",
-      (screen) => !screen.exit && this.#profile.isReady(screen.lines) && this.#isIdle(screen),
+      async (screen) =>
+        !screen.exit && this.#profile.isReady(screen.lines) && (await this.#isIdle(screen, limit)),
       limit,
     );
   }
 
-  #isIdle({ lines }: Screen): boolean {
-    return !this.#profile.isBusy(lines);
+  async #isIdle({ lines }: Screen, limit: Limit): Promise<boolean> {
+    if (!this.#profile.isBusy(lines)) return true;
+    const row = this.#profile.findProgress?.(lines);
+    if (row === undefined) return false;
+    return this.#inTime(this.#isReply(row, lines[row]!), "show whether it works", limit);
+  }
+
+  /**
+   * Tells whether a line that looks like progress is a reply. Only progress has dim text after its sign and the
+   * space behind it. Without a clear answer, the agent still works. The line can have changed since the last read, and
+   * then it proves nothing.
+   */
+  async #isReply(row: number, line: string): Promise<boolean> {
+    const { tui } = this.#launch;
+    try {
+      const { cols } = await tui.getSize();
+      const cells = await tui.cells(0, row, cols, 1);
+      const text = cells.map(({ char }) => char).join("");
+      return text.trimEnd() === line && cells.slice(2).every(({ dim }) => !dim);
+    } catch {
+      return false;
+    }
   }
 
   /** Repeats a check on the current screen until it returns something other than false or undefined. */

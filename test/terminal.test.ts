@@ -512,13 +512,69 @@ describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
     });
   }
 
-  test("a reply that looks like progress does not block the next prompt", async (t) => {
-    const say = turn(shell("printf PROOF"), reply("Elapsed time (12s • escape sequences enabled)"));
+  for (const text of [
+    "Elapsed time (12s • escape sequences enabled)",
+    "Working (3s • esc to interrupt)",
+  ]) {
+    test(`a reply that looks like progress does not block the next prompt: ${text}`, async (t) => {
+      const say = turn(shell("printf PROOF"), reply(text));
+      // In 12 rows, the reply is where the progress was.
+      const terminal = await open(t, "correct", { model: conversation(say, say), rows: 12 });
+      for (const prompt of ["Go", "Go on"]) {
+        await terminal.send(prompt, { timeoutMs: 5_000 });
+        // The progress can have the same words, so the next prompt must wait for the end of the turn.
+        await terminal.ready();
+      }
+      await terminal.expect(text);
+      await terminal.finish();
+      assert.equal(existsSync(join(terminal.artifacts.workspace, "steered.txt")), false);
+    });
+  }
+
+  test("a line that looks like progress counts as progress when its style is not known", async (t) => {
+    const say = turn(reply("Working (3s • esc to interrupt)"));
     const terminal = await open(t, "correct", { model: conversation(say, say) });
-    for (const prompt of ["Go", "Go on"]) {
-      await terminal.send(prompt, { timeoutMs: 5_000 });
-      await terminal.expect("escape sequences enabled");
+    await terminal.send("Go");
+    await terminal.ready();
+    const cells = t.mock.method(terminal.tui, "cells", async () => {
+      throw new Error("The driver does not tell the style.");
+    });
+    await screenError(terminal.ready({ timeoutMs: 500 }));
+    assert.ok(cells.mock.callCount() > 0);
+    cells.mock.restore();
+    await terminal.send("Go");
+    await terminal.ready();
+    await terminal.finish();
+  });
+
+  test("a short turn has ended only when the agent stays idle", async (t) => {
+    // In 12 rows, the third turn looks like the second one, so only the idle agent tells that it has ended.
+    const terminal = await open(t, "instant", { model: conversation(model, model, model), rows: 12 });
+    for (let turn = 1; turn < 3; turn += 1) {
+      await terminal.send("Go");
+      await terminal.expect("ALL-DONE");
     }
+    const { tui } = terminal;
+    const { state } = tui;
+    const working = (text: string) => `${text.trimEnd()} · esc to interrupt`;
+    let idleReads = 0;
+    // After the turn, the agent looks idle for one read, works longer than the wait, and looks idle for one read again.
+    const phases = [
+      ...["idle", ...Array(12).fill("busy")],
+      ...["idle again", ...Array(12).fill("busy again")],
+    ];
+    let phase = "";
+    t.mock.method(tui, "state", async () => {
+      const now = await Reflect.apply(state, tui, []);
+      if (!served(terminal).includes("3.2") || !now.text.includes("ALL-DONE")) return now;
+      if (/esc to interrupt/.test(now.text)) return now;
+      phase = phases.shift() ?? "over";
+      if (phase.startsWith("idle")) idleReads += 1;
+      return phase.startsWith("busy") ? { ...now, text: working(now.text) } : now;
+    });
+    await terminal.send("Go");
+    assert.deepEqual([phase, idleReads], ["over", 2]);
+    await terminal.expect("ALL-DONE");
     await terminal.finish();
   });
 

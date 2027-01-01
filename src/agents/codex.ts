@@ -105,7 +105,8 @@ export const codexProfile: AgentProfile = {
     // The shortcuts appear earlier. The model is shown only when the session can take a prompt.
     isReady: (lines) =>
       findInput(lines) !== undefined && lines.some((line) => /^ *determinalism \w+ · /.test(line)),
-    isBusy,
+    isBusy: (lines) => hasBusyStatus(lines) || findProgress(lines) !== undefined,
+    findProgress: (lines) => (hasBusyStatus(lines) ? undefined : findProgress(lines)),
     findInput,
     collapsedPaste: /\[Pasted Content \d+ chars\]/,
     findPermission,
@@ -132,17 +133,24 @@ function findInput(lines: readonly string[]): number | undefined {
   return index === -1 ? undefined : index;
 }
 
-/**
- * Codex shows its progress directly above the input area, or for a moment in the status line. A reply with
- * these words is further up or has no time.
- */
-function isBusy(lines: readonly string[]): boolean {
+/** Codex can show its progress for a moment in the status line. */
+function hasBusyStatus(lines: readonly string[]): boolean {
   const input = findInput(lines);
-  if (input === undefined) return false;
+  return input !== undefined && lines.slice(input).some((line) => line.includes("esc to interrupt"));
+}
+
+/**
+ * Codex shows its progress directly above the input area. A reply with these words is further up or has no time. But a
+ * reply that is nothing but such a line has the same text, and on a low screen also the same place.
+ */
+function findProgress(lines: readonly string[]): number | undefined {
+  const input = findInput(lines);
+  if (input === undefined) return undefined;
   const above = lines.slice(0, input);
   const last = above.findLastIndex((line) => line !== "");
-  const rows = above.slice(above.lastIndexOf("", last) + 1, last + 1);
-  return rows.some(isProgress) || lines.slice(input).some((line) => line.includes("esc to interrupt"));
+  const first = above.lastIndexOf("", last) + 1;
+  const index = above.slice(first, last + 1).findIndex(isProgress);
+  return index === -1 ? undefined : first + index;
 }
 
 /** For example "• Working (3s • esc to interrupt)". In a narrow terminal, Codex ends the row early with "…". */
