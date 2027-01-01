@@ -2,6 +2,15 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.0](https://github.com/bvc3at/determinalism/compare/3619f0d91e46a017d2e2394db3b389a4163bf584..v0.2.0) - 2027-01-01
+#### Features
+- ![BREAKING](https://img.shields.io/badge/BREAKING-red) fork a terminal conversation between turns (#13) - ([9de5e44](https://github.com/bvc3at/determinalism/commit/9de5e44eedc27d37eac6233cc1c3e2dc0e81d0b2)) - Di
+- ![BREAKING](https://img.shields.io/badge/BREAKING-red) restart a terminal agent in the same conversation (#12) - ([1a4a3f1](https://github.com/bvc3at/determinalism/commit/1a4a3f157adb1de93812efca9ab8af2ebfe6a672)) - Di
+- ![BREAKING](https://img.shields.io/badge/BREAKING-red) pause model responses and inspect live transcripts (#11) - ([16cc008](https://github.com/bvc3at/determinalism/commit/16cc008984089084f90a5b1c23e9fcd98932d914)) - Di
+- ![BREAKING](https://img.shields.io/badge/BREAKING-red) send multiple prompts in one agent session (#10) - ([66662b2](https://github.com/bvc3at/determinalism/commit/66662b24c46049c966536bc2806f55b8d3ff5ae1)) - Di
+
+- - -
+
 ## [v0.1.0](https://github.com/bvc3at/determinalism/compare/ba0fb4a1d78760344964e568b1ffa03d403adf87..v0.1.0) - 2026-12-31
 #### Features
 - drive Codex and Claude Code in a terminal (#4) - ([07bbd82](https://github.com/bvc3at/determinalism/commit/07bbd82adcfe1688bcc2b04860410680083630e5)) - Di, bvc3at
