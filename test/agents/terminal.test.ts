@@ -5,7 +5,18 @@ import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, type TestContext, test } from "node:test";
-import { type Agent, claude, codex, RunError, reply, scenario, shell } from "determinalism";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  type Agent,
+  claude,
+  codex,
+  conversation,
+  RunError,
+  reply,
+  scenario,
+  shell,
+  turn,
+} from "determinalism";
 import {
   openTerminal,
   ScreenError,
@@ -27,6 +38,8 @@ const model = scenario([
   shell("printf TERMINAL-PROOF | tee proof.txt", { id: "call_proof", expect: "TERMINAL-PROOF" }),
   reply("TERMINAL-DONE"),
 ]);
+/** Always the same data. Only the number of lines in the file tells how often the command ran. */
+const count = turn(shell("echo run >> runs.txt; grep -c run runs.txt"), reply("COUNTED"));
 
 async function open(
   t: TestContext,
@@ -135,6 +148,116 @@ describe("real agents in a terminal", { concurrency: 4, timeout: 90_000 }, () =>
         [1],
       );
       assert.doesNotMatch(readFileSync(artifacts.screen, "utf8"), /PERMISSION-DONE/);
+    });
+
+    test(`${name}: equal turns in one process run their command again`, async (t) => {
+      const model = conversation(count, count, count);
+      // The low terminal has room for one turn only, so its screen looks the same after each of them. The
+      // narrow one wraps and cuts what the agent shows while it works.
+      const sizes = [{}, { rows: 14 }, { cols: 40, rows: 24 }];
+      const terminals = await Promise.all(sizes.map((size) => open(t, agent, { model, ...size })));
+      await Promise.all(
+        terminals.map(async (terminal) => {
+          const results = () =>
+            terminal.journal().flatMap(({ toolResults }) => toolResults.map(({ output }) => output));
+          for (const turn of [1, 2, 3]) {
+            await terminal.send("Count the runs");
+            await terminal.expect("COUNTED");
+            // The answer of an earlier turn would be found before this result arrived.
+            assert.equal(results().length, turn);
+            assert.equal(results().at(-1)!.trim().split("\n").at(-1), String(turn));
+          }
+          const { artifacts, issues, journal } = await terminal.finish();
+          assert.deepEqual(issues, []);
+          assert.equal(readFileSync(join(artifacts.workspace, "runs.txt"), "utf8"), "run\n".repeat(3));
+          const steps = journal.flatMap(({ outcome }) => (outcome.kind === "step" ? [outcome] : []));
+          assert.deepEqual(
+            steps.map(({ turn, step }) => `${turn}.${step}`),
+            ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2"],
+          );
+          // One native conversation has all turns, each with its own call.
+          assert.equal(artifacts.transcripts.length, 1);
+          const transcript = readFileSync(artifacts.transcripts[0]!, "utf8");
+          const ids = journal.flatMap(({ toolResults }) => toolResults.map(({ callId }) => callId));
+          assert.equal(new Set(ids).size, 3);
+          for (const id of ids) assert.ok(transcript.includes(id), id);
+        }),
+      );
+    });
+
+    test(`${name}: every turn asks for its own permission`, async (t) => {
+      const terminal = await open(t, agent, {
+        model: conversation(count, count, count),
+        permissions: "ask",
+      });
+      const file = join(terminal.workspace, "runs.txt");
+      const runs = () => (existsSync(file) ? readFileSync(file, "utf8").split("\n").length - 1 : 0);
+      for (const turn of [1, 2]) {
+        await terminal.send("Count the runs");
+        await terminal.expect(/Do you want to|Would you like to/);
+        assert.equal(runs(), turn - 1);
+        await terminal.approve();
+        await terminal.expect("COUNTED");
+        assert.equal(runs(), turn);
+      }
+      await terminal.send("Count the runs");
+      await terminal.deny();
+      await terminal.ready();
+      const { artifacts, issues } = await terminal.close();
+      assert.deepEqual(
+        issues.map(({ code, turn, step }) => [code, turn, step]),
+        [["missing-step", 3, 2]],
+      );
+      assert.equal(readFileSync(join(artifacts.workspace, "runs.txt"), "utf8"), "run\n".repeat(2));
+    });
+
+    test(`${name}: only a turn that goes on holds back the next prompt`, async (t) => {
+      // In a low terminal, this reply has the same place as the progress.
+      const terminal = await open(t, agent, {
+        model: conversation(
+          turn(shell("echo started > started.txt; sleep 6"), reply("Working (3s • esc to interrupt)")),
+          turn(reply("SECOND")),
+        ),
+        rows: 15,
+      });
+      await terminal.send("Go");
+      const end = performance.now() + 30_000;
+      while (!existsSync(join(terminal.workspace, "started.txt"))) {
+        assert.ok(performance.now() < end, "The command did not start within 30 seconds.");
+        await delay(25);
+      }
+      await assert.rejects(terminal.ready({ timeoutMs: 1_000 }), ScreenError);
+      await terminal.send("Go on");
+      const steps = terminal.journal().filter(({ outcome }) => outcome.kind === "step");
+      assert.ok(steps.length >= 2, "The prompt did not wait for the end of the turn.");
+      await terminal.expect("SECOND");
+      await terminal.finish();
+    });
+
+    test(`${name}: send() returns while the turn goes on, also when the screen has room for one turn`, async (t) => {
+      const slow = turn(shell("sleep 4"), reply("SLOW-DONE"));
+      const terminal = await open(t, agent, { model: conversation(slow, slow), rows: 14 });
+      for (const turns of [1, 2]) {
+        await terminal.send("Go");
+        const steps = terminal.journal().filter(({ outcome }) => outcome.kind === "step");
+        assert.ok(steps.length < turns * 2, "The prompt counted as submitted only after its turn.");
+        await terminal.expect("SLOW-DONE");
+        assert.equal(terminal.journal().at(-1)!.toolResults.length, 1);
+      }
+      await terminal.finish();
+    });
+
+    test(`${name}: a reply can repeat the prompt behind its sign`, async (t) => {
+      const text = `PROOF\n${agent === codex ? "›" : "❯"} Go\nCOUNTED`;
+      const terminal = await open(t, agent, {
+        model: conversation(turn(reply("FIRST")), turn(reply(text))),
+      });
+      for (const expected of [["FIRST"], ["COUNTED", "PROOF"]]) {
+        await terminal.send("Go");
+        for (const each of expected) await terminal.expect(each);
+      }
+      await assert.rejects(terminal.expect("FIRST", { timeoutMs: 300 }), ScreenError);
+      await terminal.finish();
     });
 
     test(`${name}: only new output counts, also after a resize`, async (t) => {

@@ -1,9 +1,10 @@
 import { join } from "node:path";
 import type { AgentProfile } from "./agents/profile.ts";
 import type { Artifacts } from "./artifacts.ts";
+import { SetupError } from "./errors.ts";
 import type { Issue, JournalRecord } from "./model.ts";
 import { checkTimeout, describeLeftovers, runProcess } from "./process.ts";
-import type { Scenario } from "./scenario.ts";
+import { copyModel, isConversation, type Scenario } from "./scenario.ts";
 import {
   checkPrompt,
   cleanupIssue,
@@ -16,6 +17,8 @@ import {
 const DEFAULT_TIMEOUT_MS = 60_000;
 
 export interface RunOptions extends OpenOptions {
+  /** What the model does. A run has one turn. */
+  model: Scenario;
   /** Time limit for the agent process. Default: 60 seconds. */
   timeoutMs?: number;
 }
@@ -55,8 +58,16 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
   checkTimeout(timeoutMs);
   checkPrompt(options.prompt);
+  const model = copyModel(options.model);
+  if (isConversation(model)) {
+    throw new SetupError(
+      'run() has one turn, but "model" is a conversation. Use a scenario, or drive the conversation ' +
+        "with open() or openTerminal().",
+    );
+  }
   const session = await prepareSession(profile, {
     ...options,
+    model,
     withAgent: true,
     permissions: "scenario",
   });
@@ -85,7 +96,7 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
     });
     output = { stdout, stderr };
     outcome = { ...ended, finalMessage: await readFinalMessage(stdout) };
-    issues.push(...checkOutcome(session.model, session.server.verify().journal, outcome, timeoutMs));
+    issues.push(...checkOutcome(model, session.server.verify().journal, outcome, timeoutMs));
     issues.push(...describeLeftovers({ survivors, cleanupError }).map(cleanupIssue));
   } catch (error) {
     await session.discard(error);

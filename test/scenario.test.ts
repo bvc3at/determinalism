@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { read, reply, SetupError, type Step, scenario, shell, tool, write } from "determinalism";
-import { parseScenario } from "../src/scenario.ts";
+import {
+  type Conversation,
+  conversation,
+  read,
+  reply,
+  type Scenario,
+  SetupError,
+  type Step,
+  scenario,
+  shell,
+  tool,
+  turn,
+  write,
+} from "determinalism";
+import { copyModel, parseScenario } from "../src/scenario.ts";
 
 test("a scenario is an immutable copy that survives JSON", () => {
   const input = { nested: { value: 1 } };
@@ -57,6 +70,11 @@ const malformed: [string, unknown, RegExp][] = [
   ["a list", [DONE], /^A scenario must be an object with a list of "steps", not a list\.$/],
   ["no steps", {}, /with a list of "steps", not an object\.$/],
   ["steps of another type", { steps: "shell" }, /with a list of "steps"/],
+  [
+    "several turns",
+    { turns: [{ steps: [DONE] }] },
+    /^The file has a conversation, but `determinalism with` plays one turn\./,
+  ],
   [
     "an unknown field",
     { steps: [DONE], prompt: "Go" },
@@ -149,3 +167,87 @@ test("plain JavaScript gets the same type checks", () => {
   assert.throws(() => scenario(steps), /"command" must be a string, not 7/);
   assert.throws(() => scenario(undefined as unknown as Step[]), /must be a list, not missing/);
 });
+
+test("a turn is a scenario, and a conversation is an immutable list of them", () => {
+  const input = { nested: { value: 1 } };
+  const steps = [tool("Custom", input), reply("done")] as const;
+  const custom = turn(...steps);
+  assert.deepEqual(custom, scenario(steps));
+
+  const model = conversation(custom, turn(reply("next")), custom);
+  assert.deepEqual(JSON.parse(JSON.stringify(model)), {
+    turns: [
+      {
+        steps: [
+          { type: "tool", name: "Custom", input: { nested: { value: 1 } } },
+          { type: "reply", text: "done" },
+        ],
+      },
+      { steps: [{ type: "reply", text: "next" }] },
+      {
+        steps: [
+          { type: "tool", name: "Custom", input: { nested: { value: 1 } } },
+          { type: "reply", text: "done" },
+        ],
+      },
+    ],
+  });
+  assert.throws(() => (model.turns as Scenario[]).push(custom), TypeError);
+  assert.throws(() => (model.turns[0]!.steps as Step[]).pop(), TypeError);
+  // The JSON form is a model too.
+  assert.deepEqual(copyModel(JSON.parse(JSON.stringify(model))), model);
+});
+
+test("a conversation copies turns that were built by hand", () => {
+  const byHand = { steps: [reply("one")] };
+  const model = conversation(byHand);
+  byHand.steps.push(reply("two"));
+  assert.deepEqual(model, { turns: [{ steps: [{ type: "reply", text: "one" }] }] });
+});
+
+const wrongTurns: [string, unknown[], RegExp][] = [
+  ["no turns", [], /^A conversation needs at least one turn\.$/],
+  [
+    "another conversation",
+    [turn(reply("a")), conversation(turn(reply("b")))],
+    /^Turn 2 is a conversation\. A conversation contains only turns\.$/,
+  ],
+  ["a list of steps", [[reply("a")]], /^Turn 1 must be a scenario with "steps", not a list\.$/],
+  ["a step", [reply("a")], /^Turn 1 must be a scenario with "steps", not an object without them\.$/],
+  ["a turn without steps", [{ steps: [] }], /^Turn 1: A scenario needs at least one step\.$/],
+  [
+    "a turn without a reply",
+    [turn(reply("a")), { steps: [shell("ls")] }],
+    /^Turn 2, step 1 \(shell\): the last step must be a reply\.$/,
+  ],
+  [
+    "a turn with a hole",
+    [turn(reply("a")), { steps: new Array(1) }],
+    /^Turn 2, step 1 must be an object with a "type", not missing\.$/,
+  ],
+  [
+    "a call ID of an earlier turn",
+    [turn(shell("a", { id: "x" }), reply("a")), turn(shell("b", { id: "x" }), reply("b"))],
+    /^Turn 2, step 1 \(shell\): call ID "x" is already used\. Leave it out to get a generated one\.$/,
+  ],
+];
+for (const [name, turns, message] of wrongTurns) {
+  test(`a conversation with ${name} is rejected`, () => {
+    assert.throws(
+      () => conversation(...(turns as Scenario[])),
+      (error) => error instanceof SetupError && message.test(error.message),
+    );
+  });
+}
+
+const wrongModels: [string, unknown, RegExp][] = [
+  ["nothing", undefined, /"model" must be a scenario or a conversation, not missing\./],
+  ["a list of steps", [reply("a")], /"model" must be a scenario or a conversation, not a list\./],
+  ["steps and turns", { steps: [reply("a")], turns: [] }, /either "steps" or "turns", not both/],
+  ["turns that are no list", { turns: {} }, /The turns of a conversation must be a list, not an object/],
+];
+for (const [name, model, message] of wrongModels) {
+  test(`a model with ${name} is rejected`, () => {
+    assert.throws(() => copyModel(model as Conversation), message);
+  });
+}

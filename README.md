@@ -84,7 +84,8 @@ Read it on the [website](https://bvc3at.github.io/determinalism/) or here.
 | [Troubleshooting](docs/troubleshooting.md) | What each issue code means and how to find the cause |
 | [Architecture](docs/architecture.md) | How the code is organized and why |
 
-[`examples/`](examples) has complete tests of a transcript parser and of a Claude Code hook.
+[`examples/`](examples) has complete tests of a transcript parser, of a session with several turns, and of a
+Claude Code hook.
 
 **Scripted commands are real.** Claude Code runs them with your permissions, so script only commands
 that you would run yourself. [More about isolation](docs/isolation.md)
@@ -96,7 +97,8 @@ Use `run()` for a headless Codex or Claude Code process. To drive a real termina
 If your application starts the agent, use
 [`open()` or `determinalism with`](docs/external.md). To serve just the model, use `openModel()`.
 
-Each session handles one prompt and one turn. The API can change before 1.0.
+A headless run and `determinalism with` handle one prompt and one turn. A terminal session and your own agent
+process can have [several turns](docs/scenarios.md#conversations). The API can change before 1.0.
 [Compatibility](docs/compatibility.md) lists the tested versions.
 
 Report bugs in [Issues](https://github.com/bvc3at/determinalism/issues), and vulnerabilities in

@@ -8,3 +8,4 @@ the decision, and the consequences. To change a decision, add a new page and mar
 3. [Serve each step once, in order, and reject everything else](0003-strict-serving.md)
 4. [Give each run its own environment](0004-environment-isolation.md)
 5. [Separate model behavior from agent interaction](0005-model-and-interaction.md)
+6. [Start a turn only for a request with the whole conversation](0006-history-proves-a-new-turn.md)

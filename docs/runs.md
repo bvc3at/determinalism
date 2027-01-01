@@ -7,7 +7,7 @@ check passed.
 
 | Option | Meaning |
 | --- | --- |
-| `model`, `prompt` | The [scenario](scenarios.md) and the user message. Both are required |
+| `model`, `prompt` | The [scenario](scenarios.md) and the user message. Both are required. A run has one turn, so it does not accept a [conversation](scenarios.md#conversations) |
 | `files` | Files to create in the workspace, by relative path |
 | `args`, `env` | Extra arguments and environment variables for the agent. See [Environment](isolation.md#environment) |
 | `binary` | Path or name of the executable. Default: `codex` or `claude` from `PATH` |

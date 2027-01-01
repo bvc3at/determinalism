@@ -92,6 +92,8 @@ export const claudeProfile: AgentProfile = {
   terminal: {
     promptSign: "❯",
     isReady: (lines) => findInput(lines) !== undefined,
+    // Only in the status, so a reply or a typed prompt with these words does not count. A narrow terminal wraps it.
+    isBusy: (lines) => /esc\s+to\s+interrupt/.test(findStatus(lines)),
     findInput,
     collapsedPaste: /\[Pasted text #\d+[^\]]*\]/,
     findPermission,
@@ -118,6 +120,14 @@ function findInput(lines: readonly string[]): number | undefined {
     (line, position) => line.startsWith("❯") && /^─{10}/.test(lines[position - 1] ?? ""),
   );
   return index === -1 ? undefined : index - 1;
+}
+
+/** The text below the rule that ends the input area. */
+function findStatus(lines: readonly string[]): string {
+  const input = findInput(lines);
+  if (input === undefined) return "";
+  const below = lines.slice(input + 1);
+  return below.slice(below.findIndex((line) => /^─{10}/.test(line)) + 1).join("\n");
 }
 
 /**

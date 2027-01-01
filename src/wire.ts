@@ -9,6 +9,9 @@ export interface ToolResult {
   isRunning: boolean;
 }
 
+/** Something that the model said earlier: the ID of a tool call, or a text. */
+export type ModelOutput = { callId: string } | { text: string };
+
 /** The parts of a model request that decide which scenario step it belongs to. */
 export interface ModelRequest {
   /** Names of the tools the agent offers. */
@@ -24,6 +27,8 @@ export interface ModelRequest {
    * stay in the history before that output, so they never appear here.
    */
   toolResults: ToolResult[];
+  /** The earlier outputs of the model in the conversation, in order. */
+  outputs: ModelOutput[];
 }
 
 type Json = Record<string, unknown>;
@@ -53,6 +58,10 @@ export function parseResponsesRequest(body: unknown): ModelRequest | undefined {
         isError: undefined,
         isRunning: false,
       })),
+    outputs: items.filter(isModelOutput).flatMap((item): ModelOutput[] => {
+      if (item.role === "assistant") return outputText(item.content);
+      return item.type === "reasoning" ? [] : [{ callId: callIdOf(item.call_id) }];
+    }),
   };
 }
 
@@ -79,7 +88,21 @@ export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
         isError: block.is_error === true,
         isRunning: false,
       })),
+    outputs: messages
+      .filter((message) => message.role === "assistant")
+      .flatMap(({ content }) =>
+        Array.isArray(content) ? content.filter(isObject) : [{ text: content }],
+      )
+      .flatMap((block) =>
+        block.type === "tool_use" ? [{ callId: callIdOf(block.id) }] : outputText(block.text),
+      ),
   };
+}
+
+/** Agents can change the whitespace around a text. */
+function outputText(content: unknown): ModelOutput[] {
+  const text = textOf(content).trim();
+  return text === "" ? [] : [{ text }];
 }
 
 function lastUserTextOf(messages: readonly Json[]): string {

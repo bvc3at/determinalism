@@ -1,4 +1,4 @@
-// Checks which tmux commands the shell script runs. The only tmux here is a script that records its
+// Checks which tmux commands the two terminal owners run. The only tmux here is a script that records its
 // arguments, and all signals are recorded too. So even a broken owner cannot reach a real server or process.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -16,6 +16,8 @@ import { basename, dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import type { AgentSession } from "determinalism";
+import { TmuxOwner } from "./support/tmux-owner.ts";
 
 const run = promisify(execFile);
 const HELPER = fileURLToPath(new URL("./support/tmux-owner.sh", import.meta.url));
@@ -70,6 +72,12 @@ function createFixture(t: TestContext) {
   t.after(() => {
     process.env.PATH = PATH;
   });
+  const signals: unknown[][] = [];
+  t.mock.method(process, "kill", (...args: unknown[]) => {
+    signals.push(args);
+    return true;
+  });
+
   /** All commands so far, after a check that each one names a socket in the private directory. */
   const listCommands = () =>
     readFileSync(join(root, "log"), "utf8")
@@ -86,8 +94,18 @@ function createFixture(t: TestContext) {
         return { socket, name: command[0] ?? "", command };
       });
   const listNames = () => listCommands().map(({ name }) => name);
+  const listStarts = () => listCommands().filter(({ name }) => name === "new-session");
 
   const env: Record<string, string> = { PATH: bin, TMUX_TMPDIR: directory };
+  const createOwner = (changes: Record<string, string> = {}) =>
+    new TmuxOwner({
+      launch: { command: "/no such agent", args: ["one"], cwd: root, env: { ...env, ...changes } },
+      // The model answers as soon as the prompt was sent.
+      journal: () =>
+        listCommands().some(({ command }) => command.includes("Enter"))
+          ? [{ outcome: { kind: "step", action: "reply" } }]
+          : [],
+    } as unknown as AgentSession);
 
   /** Runs the shell script. `sleep` is the body of a function that replaces the real command. */
   const runHelper = async (changes: Record<string, string> = {}, sleep = ":") => {
@@ -131,9 +149,13 @@ source "$0" "$@"
   return {
     root,
     directory,
+    signals,
     write,
+    remove: (path: string) => rmSync(path, { recursive: true, force: true }),
     listCommands,
     listNames,
+    listStarts,
+    createOwner,
     runHelper,
     readSignals: () => readFileSync(join(root, "signals"), "utf8"),
   };
@@ -156,6 +178,139 @@ function createUnsafeChanges(root: string, directory: string): Record<string, st
     { TMUX: "/no/such/socket,1,0" },
   ];
 }
+
+test("every command of a full run names the same private socket", async (t) => {
+  const { createOwner, listCommands, listNames, signals } = createFixture(t);
+  const owner = createOwner();
+  await owner.start("ready");
+  assert.match(await owner.screen(), /ready/);
+  await owner.ask(PROMPT);
+  await owner.stop();
+  assert.equal(new Set(listCommands().map(({ socket }) => socket)).size, 1);
+  assert.deepEqual(
+    [...new Set(listNames())],
+    ["new-session", "capture-pane", "send-keys", "display-message", "has-session"],
+  );
+  assert.deepEqual(signals, [[-4242, "SIGHUP"]]);
+});
+
+test("a second stop runs nothing after the directory was removed", async (t) => {
+  const { createOwner, directory, listNames, remove, signals } = createFixture(t);
+  const owner = createOwner();
+  await owner.start("ready");
+  await owner.stop();
+  const before = listNames();
+  remove(directory);
+  await owner.stop();
+  assert.deepEqual(listNames(), before);
+  assert.equal(signals.length, 1);
+});
+
+test("the first stop runs nothing when the directory is already gone", async (t) => {
+  const { createOwner, directory, listNames, remove, signals } = createFixture(t);
+  const owner = createOwner();
+  await owner.start("ready");
+  const before = listNames();
+  remove(directory);
+  await assert.rejects(owner.screen());
+  await owner.stop();
+  await owner.stop();
+  assert.deepEqual(listNames(), before);
+  assert.deepEqual(signals, []);
+});
+
+test("concurrent stops share one shutdown", async (t) => {
+  const { createOwner, listNames, signals } = createFixture(t);
+  const owner = createOwner();
+  await owner.start("ready");
+  await Promise.all([owner.stop(), owner.stop(), owner.stop()]);
+  assert.equal(listNames().filter((name) => name === "display-message").length, 1);
+  assert.equal(signals.length, 1);
+});
+
+test("a stop before the start runs nothing", async (t) => {
+  const { createOwner, listNames } = createFixture(t);
+  const owner = createOwner();
+  await owner.stop();
+  await assert.rejects(owner.screen(), /not running/);
+  assert.deepEqual(listNames(), []);
+});
+
+test("a failed start leaves nothing to stop and can be repeated", async (t) => {
+  const { createOwner, listNames, listStarts, remove, root, write } = createFixture(t);
+  const owner = createOwner();
+  write("fail-start");
+  await assert.rejects(owner.start("ready"));
+  await owner.stop();
+  assert.deepEqual(listNames(), ["new-session"]);
+  remove(join(root, "fail-start"));
+  await owner.start("ready");
+  await owner.stop();
+  assert.equal(new Set(listStarts().map(({ socket }) => socket)).size, 2);
+});
+
+test("each start has its own socket and arguments", async (t) => {
+  const { createOwner, listStarts } = createFixture(t);
+  const owner = createOwner();
+  await owner.start("ready");
+  await assert.rejects(owner.start("ready"), /Stop the agent/);
+  await owner.stop();
+  await owner.start("ready", ["it's", "two"]);
+  await owner.stop();
+  const starts = listStarts();
+  assert.deepEqual(
+    starts.map(({ command }) => command.at(-1)),
+    ["exec '/no such agent' 'one'", "exec '/no such agent' 'it'\\''s' 'two'"],
+  );
+  assert.equal(new Set(starts.map(({ socket }) => socket)).size, 2);
+});
+
+test("a stop during a start closes the session, and the old start never sees the next one", async (t) => {
+  const { createOwner, listNames, signals, write } = createFixture(t);
+  const owner = createOwner();
+  const first = assert.rejects(owner.start("only later"));
+  await owner.stop();
+  assert.equal(signals.length, 1);
+  assert.equal(listNames()[0], "new-session");
+  write("screen", "ready, only later");
+  await owner.start("ready");
+  await first;
+  await owner.stop();
+  assert.equal(signals.length, 2);
+});
+
+test("a malformed process ID never becomes a signal", async (t) => {
+  const { createOwner, signals, write } = createFixture(t);
+  const owner = createOwner();
+  for (const pid of ["", "0", "1", "-1", "-4242", "012", "12x", "1e3", "42\n43", "99999999999"]) {
+    write("pid", pid);
+    await owner.start("ready");
+    await owner.stop();
+    assert.deepEqual(signals, [], `The process ID was ${JSON.stringify(pid)}.`);
+  }
+});
+
+test("an agent that ignores the signal loses only its own session", async (t) => {
+  const { createOwner, listCommands, write } = createFixture(t);
+  const owner = createOwner();
+  await owner.start("ready");
+  write("stay-open");
+  // Makes the time limit of the shutdown pass at once.
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 5_000));
+  await owner.stop();
+  assert.deepEqual(listCommands().at(-1)?.command, ["kill-session", "-t", "=agent"]);
+});
+
+test("an unsafe environment stops the owner before it runs tmux", async (t) => {
+  const { createOwner, directory, listNames, root } = createFixture(t);
+  for (const changes of createUnsafeChanges(root, directory)) {
+    const owner = createOwner(changes);
+    await assert.rejects(owner.start("ready"), JSON.stringify(changes));
+    await owner.stop();
+  }
+  assert.deepEqual(listNames(), []);
+});
 
 test("the shell script names the same private socket in every command", async (t) => {
   const { listCommands, listNames, readSignals, root, runHelper } = createFixture(t);

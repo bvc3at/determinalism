@@ -15,6 +15,8 @@ export type { Issue, IssueCode, JournalRecord, ModelEvent, Outcome } from "./mod
 export type { RunOptions, RunResult } from "./run.ts";
 export { RunError } from "./run.ts";
 export type {
+  Conversation,
+  Model,
   NativeToolStep,
   ReadStep,
   ReplyStep,
@@ -25,6 +27,6 @@ export type {
   ToolStep,
   WriteStep,
 } from "./scenario.ts";
-export { read, reply, scenario, shell, tool, write } from "./scenario.ts";
+export { conversation, read, reply, scenario, shell, tool, turn, write } from "./scenario.ts";
 export type { ModelSessionOptions, OpenOptions, SessionResult } from "./session.ts";
 export type { ToolResult } from "./wire.ts";

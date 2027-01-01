@@ -105,6 +105,10 @@ export const codexProfile: AgentProfile = {
     // The shortcuts appear earlier. The model is shown only when the session can take a prompt.
     isReady: (lines) =>
       findInput(lines) !== undefined && lines.some((line) => /^ *determinalism \w+ · /.test(line)),
+    isBusy: (lines) => hasBusyStatus(lines) || findProgress(lines) !== undefined,
+    findProgress: (lines) => (hasBusyStatus(lines) ? undefined : findProgress(lines)),
+    // After the turn, a line such as "▸ Worked for 3s" replaces the commands above the last reply.
+    keptOutput: (output) => output.trimEnd().split("\n\n").at(-1)!.replace(/^\n/, ""),
     findInput,
     collapsedPaste: /\[Pasted Content \d+ chars\]/,
     findPermission,
@@ -129,6 +133,34 @@ function findInput(lines: readonly string[]): number | undefined {
   if (findPermission(lines.join("\n")) !== undefined) return undefined;
   const index = lines.findLastIndex((line) => line.startsWith("›"));
   return index === -1 ? undefined : index;
+}
+
+/** Codex can show its progress for a moment in the status line. */
+function hasBusyStatus(lines: readonly string[]): boolean {
+  const input = findInput(lines);
+  return input !== undefined && lines.slice(input).some((line) => line.includes("esc to interrupt"));
+}
+
+/**
+ * Codex shows its progress directly above the input area. A reply with these words is further up or has no time. But a
+ * reply that is nothing but such a line has the same text, and on a low screen also the same place.
+ */
+function findProgress(lines: readonly string[]): number | undefined {
+  const input = findInput(lines);
+  if (input === undefined) return undefined;
+  const above = lines.slice(0, input);
+  const last = above.findLastIndex((line) => line !== "");
+  const first = above.lastIndexOf("", last) + 1;
+  const index = above.slice(first, last + 1).findIndex(isProgress);
+  return index === -1 ? undefined : first + index;
+}
+
+/** For example "• Working (3s • esc to interrupt)". In a narrow terminal, Codex ends the row early with "…". */
+function isProgress(line: string): boolean {
+  const label = " • esc to interrupt)";
+  const end = /^\S \w.*\(.*\d+s( • .*)$/.exec(line)?.[1];
+  if (end === undefined) return false;
+  return end.startsWith(label) || (end.endsWith("…") && label.startsWith(end.slice(0, -1)));
 }
 
 /**

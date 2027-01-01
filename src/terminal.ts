@@ -1,17 +1,17 @@
 // The entry point "determinalism/terminal". Only this file needs the optional package @microsoft/tui-test.
-import { copyFile, writeFile } from "node:fs/promises";
+import { copyFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import type { TuiTest } from "@microsoft/tui-test";
 import { type Agent, profileOf } from "./agent.ts";
 import type { Permissions, TerminalProfile } from "./agents/profile.ts";
 import type { SessionArtifacts } from "./artifacts.ts";
 import { SetupError } from "./errors.ts";
 import type { AgentLaunch } from "./external.ts";
+import { POLL_MS, type Screen, TerminalLaunch } from "./launch.ts";
 import type { Issue, JournalRecord } from "./model.ts";
-import { checkTimeout, type OwnedProcess, ownProcess } from "./process.ts";
-import { endOfPrompt, includesText, lettersOf, linesOf, showsEndOf } from "./screen.ts";
+import { checkTimeout } from "./process.ts";
+import { endOfPrompt, includesText, lettersOf, showsEndOf, startsOfPrompt } from "./screen.ts";
 import {
   checkPrompt,
   cleanupIssue,
@@ -25,16 +25,10 @@ import {
 const DRIVER = "@microsoft/tui-test";
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_WAIT_MS = 30_000;
-const POLL_MS = 25;
 /** Time for the agent to react to one key before the key is pressed again. */
 const KEY_MS = 150;
-/** Time for which a question must be gone. The redraw after a new terminal size can hide it for a moment. */
-const GONE_MS = 150;
-/** Time for the agent to exit after one of its quit keys. */
-const QUIT_MS = 700;
-/** Time to read the last screen. The driver does not answer while the agent leaves its input unread. */
-const LAST_READ_MS = 2_000;
-const LAUNCHER = fileURLToPath(new URL("./launcher.js", import.meta.url));
+/** Time for which a state of the screen must last. The agent can draw a new state in several parts. */
+const STABLE_MS = 150;
 
 export type { Permissions } from "./agents/profile.ts";
 
@@ -82,12 +76,15 @@ export interface Terminal {
   readonly artifacts: TerminalArtifacts;
   /** The terminal itself, for input and checks that this interface does not offer. */
   readonly tui: TuiTest;
-  /** Waits until the agent accepts a prompt. */
+  /**
+   * Waits until the agent accepts a prompt and no longer works on an earlier one. The agent must have received the
+   * last reply of its turn, except after `deny()`.
+   */
   ready(options?: WaitOptions): Promise<void>;
   /**
-   * Waits until the agent is ready, enters the prompt, submits it, and waits until the conversation
-   * shows it. The model accepts exactly this prompt, without the whitespace around it. A session takes
-   * one prompt.
+   * Waits until the agent finished the turn before and is ready, enters the prompt, submits it, and
+   * waits until the conversation shows it. The model accepts exactly this prompt, without the whitespace
+   * around it. Each turn of the model takes one prompt.
    */
   send(prompt: string, options?: WaitOptions): Promise<void>;
   /**
@@ -159,26 +156,17 @@ export async function openTerminal(agent: Agent, options: TerminalOptions): Prom
   const { sandbox, env } = session;
   let tui: TuiTest | undefined;
   try {
-    const file = join(sandbox.scratch, "launch.json");
     const launch: AgentLaunch = {
       command: session.agent!.binary,
       args: [...(options.args ?? [])],
       env: { TERM: "xterm-256color", ...env },
       cwd: sandbox.workspace,
     };
-    await writeFile(file, JSON.stringify(launch), { mode: 0o600 });
     tui = driver.TuiTest.ephemeral("determinalism", {
       recording: { mode: "always", directory: sandbox.scratch, format: "cast" },
     });
-    const { shell_pid: pid, recording } = await tui.run(
-      process.execPath,
-      ["--no-warnings", LAUNCHER, file],
-      // The options of the caller's Node.js are not meant for the launcher.
-      { cols, rows, cwd: launch.cwd, waitReady: false, env: { NODE_OPTIONS: "" } },
-    );
-    if (pid === null) throw new Error("the terminal reported no process");
-    const owned = ownProcess(pid, sandbox.root);
-    return new AgentTerminal(profile.terminal, session, tui, owned, recording ?? undefined, timeoutMs);
+    const started = await TerminalLaunch.start(tui, launch, sandbox, { cols, rows });
+    return new AgentTerminal(profile.terminal, session, started, timeoutMs);
   } catch (error) {
     await tui?.closeQuiet();
     const message = `Cannot start the terminal: ${(error as Error).message}`;
@@ -194,27 +182,31 @@ interface Limit {
   end: number;
 }
 
-interface Screen {
-  text: string;
-  lines: string[];
-  /** Undefined while the agent runs. */
-  exit: { code: number | null } | undefined;
+/** Where the screen shows the text of a prompt. */
+interface PromptOnScreen {
+  /** How often it occurs. */
+  count: number;
+  /** Index of the first line after the occurrence that belongs to the current turn. */
+  end: number | undefined;
+  /** The text below that occurrence. */
+  output: string;
 }
 
 class AgentTerminal implements Terminal {
   readonly version: string;
   readonly workspace: string;
   readonly artifacts: TerminalArtifacts;
-  readonly tui: TuiTest;
   readonly #profile: TerminalProfile;
   readonly #session: Preparation;
-  readonly #owned: OwnedProcess;
-  readonly #recording: string | undefined;
+  readonly #launch: TerminalLaunch;
   readonly #timeoutMs: number;
   readonly #timer: NodeJS.Timeout;
+  /** Number of the last turn that got a prompt. */
+  #turn = 0;
   #prompt: string | undefined;
-  /** The last screen that was read. It stays available after the terminal is gone. */
-  #last: Screen = { text: "", lines: [], exit: undefined };
+  #isSending = false;
+  /** Number of the last turn that `deny()` ended. The agent does not ask the model for the rest of it. */
+  #deniedTurn = 0;
   #timedOut = false;
   /** Ends the calls that wait for the driver. On Linux, the end of the agent does not end its blocked input. */
   readonly #stopped = new AbortController();
@@ -223,9 +215,7 @@ class AgentTerminal implements Terminal {
   constructor(
     profile: TerminalProfile,
     session: Preparation,
-    tui: TuiTest,
-    owned: OwnedProcess,
-    recording: string | undefined,
+    launch: TerminalLaunch,
     timeoutMs: number,
   ) {
     this.version = session.agent!.version;
@@ -234,13 +224,15 @@ class AgentTerminal implements Terminal {
       screen: join(session.artifacts.dir, "screen.txt"),
       recording: join(session.artifacts.dir, "terminal.cast"),
     });
-    this.tui = tui;
     this.#profile = profile;
     this.#session = session;
-    this.#owned = owned;
-    this.#recording = recording;
+    this.#launch = launch;
     this.#timeoutMs = timeoutMs;
     this.#timer = setTimeout(() => void this.#stopInTime(), timeoutMs);
+  }
+
+  get tui(): TuiTest {
+    return this.#launch.tui;
   }
 
   async ready(options?: WaitOptions): Promise<void> {
@@ -258,12 +250,29 @@ class AgentTerminal implements Terminal {
       throw new SetupError('"prompt" must contain a letter or a digit, to be found on the screen.');
     }
     const limit = limitOf(options);
-    this.#checkFirstPrompt();
+    if (this.#isSending) throw new Error("The terminal takes one prompt at a time.");
+    this.#session.server.checkNextTurn();
+    this.#isSending = true;
+    try {
+      await this.#submit(prompt, limit);
+    } finally {
+      this.#isSending = false;
+    }
+  }
+
+  async #submit(prompt: string, limit: Limit): Promise<void> {
+    const { server } = this.#session;
+    // While the agent works, it would add the prompt to the current turn.
+    if (this.#turn > 0) {
+      await this.#until(`finish turn ${this.#turn}`, () => server.isTurnComplete(), limit);
+    }
     await this.#untilReady(limit);
-    // Another call can have waited at the same time.
-    this.#checkFirstPrompt();
+    server.expectPrompt(prompt);
     this.#prompt = prompt;
-    this.#session.server.expectPrompt(prompt);
+    this.#turn += 1;
+    // Enter clears the input area. That can uncover the prompt of an earlier turn that the pasted text had
+    // pushed out, so the new prompt must differ from the screens before and after the paste.
+    const idle = this.#findPrompt(this.#launch.last.lines);
     // A paste, because both agents treat fast typing and the Enter after it in their own way.
     await this.#input(() => this.tui.write(`\x1b[200~${prompt}\x1b[201~`), limit);
     await this.#until(
@@ -271,14 +280,39 @@ class AgentTerminal implements Terminal {
       (screen) => this.#isEntered(screen, prompt),
       limit,
     );
-    // Earlier text on the screen can look like the end of the prompt.
-    const before = this.#endOfPrompt(this.#last.lines);
+    const entered = this.#findPrompt(this.#launch.last.lines);
     await this.#input(() => this.tui.press("Enter"), limit);
-    const isSubmitted = ({ lines }: Screen) => {
-      const end = this.#endOfPrompt(lines);
-      return end !== undefined && end !== before;
+    let completed: number | undefined;
+    const isSubmitted = async (screen: Screen) => {
+      const now = this.#findPrompt(screen.lines);
+      if (this.#isNewPrompt(now, idle) && this.#isNewPrompt(now, entered)) return true;
+      // A short turn can end between two reads and look the same as the turn before.
+      if (!server.isTurnComplete() || !(await this.#isIdle(screen, limit))) {
+        // The agent can look idle for a moment before it goes on, so only the time without a break counts.
+        completed = undefined;
+        return false;
+      }
+      completed ??= performance.now();
+      const isShown = idle.end !== undefined || now.end !== undefined;
+      return isShown && performance.now() - completed > STABLE_MS;
     };
     await this.#until("show the prompt in the conversation", isSubmitted, limit);
+  }
+
+  /** Tells whether the screen shows the prompt once more than before. */
+  #isNewPrompt(now: PromptOnScreen, before: PromptOnScreen): boolean {
+    if (now.end === undefined) return false;
+    const isMore = now.count > before.count;
+    // An earlier prompt with its last output can come into view, or the rest of its output can change.
+    const kept = this.#profile.keptOutput?.(before.output);
+    if (kept && !(isMore && before.count > 0) && `\n${now.output}\n`.includes(`\n${kept}\n`))
+      return false;
+    if (isMore || before.end === undefined) return true;
+    // Other text on the first screen can look like the end of the prompt.
+    const output = before.output.trimEnd();
+    if (output === "") return now.end !== before.end;
+    // The new prompt can push the one of an earlier turn out of the screen. An earlier one keeps its output.
+    return !now.output.startsWith(output);
   }
 
   async expect(text: string | RegExp, options?: WaitOptions): Promise<void> {
@@ -302,7 +336,7 @@ class AgentTerminal implements Terminal {
   }
 
   async screen(): Promise<string> {
-    return (await this.#inTime(this.#read(), "read its input", limitOf())).text;
+    return (await this.#inTime(this.#launch.read(), "read its input", limitOf())).text;
   }
 
   journal(): JournalRecord[] {
@@ -312,7 +346,7 @@ class AgentTerminal implements Terminal {
   async finish(): Promise<TerminalResult> {
     const result = await this.close();
     if (result.issues.length > 0) {
-      const details = ["Last screen:", this.#last.text];
+      const details = ["Last screen:", this.#launch.last.text];
       throw new TerminalError(
         describeFailure(`${result.agent} terminal session`, result, details),
         result,
@@ -329,9 +363,10 @@ class AgentTerminal implements Terminal {
   async #end(): Promise<TerminalResult> {
     clearTimeout(this.#timer);
     const issues: Issue[] = [];
-    if (!this.#timedOut) await this.#owned.track();
-    const isBlocked = !(await this.#readLast());
-    let { exit } = this.#last;
+    const launch = this.#launch;
+    if (!this.#timedOut) await launch.owned.track();
+    const isBlocked = !(await launch.readLast());
+    let { exit } = launch.last;
     if (this.#timedOut) {
       const message = `The session did not end within ${this.#timeoutMs} ms, so the agent was stopped.`;
       issues.push({ code: "timeout", message });
@@ -339,65 +374,32 @@ class AgentTerminal implements Terminal {
       const message = `The agent ended before the session, with ${describeExit(exit)}.`;
       issues.push({ code: "exit", message });
     }
-    if (isBlocked) this.#owned.kill();
-    else if (!this.#timedOut) exit ??= await this.#quit();
-    await this.tui.closeQuiet();
-    issues.push(...(await this.#owned.release()).map(cleanupIssue));
+    if (isBlocked) launch.owned.kill();
+    else if (!this.#timedOut) exit ??= await launch.quit(this.#profile.quitKeys);
+    await launch.tui.closeQuiet();
+    issues.push(...(await launch.owned.release()).map(cleanupIssue));
     try {
-      if (this.#recording === undefined) throw new Error("The terminal was not recorded.");
-      await copyFile(this.#recording, this.artifacts.recording);
+      if (launch.recording === undefined) throw new Error("The terminal was not recorded.");
+      await copyFile(launch.recording, this.artifacts.recording);
     } catch (error) {
       const message = `Could not save the recording: ${(error as Error).message}`;
       issues.push({ code: "artifacts", message });
     }
     const summary = { exitCode: exit?.code ?? null, timedOut: this.#timedOut };
-    const files = { [this.artifacts.screen]: `${this.#last.text}\n` };
+    const files = { [this.artifacts.screen]: `${launch.last.text}\n` };
     const result = await this.#session.conclude({ issues, files, summary });
     return { ...result, ...summary, version: this.version, artifacts: this.artifacts };
   }
 
-  /** Lets the agent end itself, so that it completes its files. */
-  async #quit(): Promise<Screen["exit"]> {
-    const last = this.#last;
-    try {
-      for (const key of this.#profile.quitKeys) {
-        await this.tui.press(key);
-        for (const end = performance.now() + QUIT_MS; performance.now() < end; await delay(POLL_MS)) {
-          const { exit } = await this.#read();
-          if (exit) return exit;
-        }
-      }
-    } catch {
-      // The agent exited between the check and the key.
-      return (await this.#read().catch(() => this.#last)).exit;
-    } finally {
-      // The evidence is the screen before the end.
-      this.#last = last;
-    }
-    return undefined;
-  }
-
   async #stopInTime(): Promise<void> {
-    await this.#readLast();
-    if (!this.#ended) await this.#owned.track();
+    const launch = this.#launch;
+    await launch.readLast();
+    if (!this.#ended) await launch.owned.track();
     if (this.#ended) return;
     this.#timedOut = true;
-    this.#owned.kill();
+    launch.freeze();
+    launch.owned.kill();
     this.#stopped.abort();
-  }
-
-  /** Reads the screen a last time. Returns false when the driver does not answer in time. */
-  #readLast(): Promise<boolean> {
-    // The caller can have closed the terminal itself through `tui`.
-    const read = this.#read().then(
-      () => true,
-      () => true,
-    );
-    return Promise.race([read, delay(LAST_READ_MS, false, { ref: false })]);
-  }
-
-  #checkFirstPrompt(): void {
-    if (this.#prompt !== undefined) throw new Error("A terminal session takes one prompt.");
   }
 
   async #answer(key: string, options?: WaitOptions): Promise<void> {
@@ -422,12 +424,14 @@ class AgentTerminal implements Terminal {
         const now = performance.now();
         if (find(screen) !== question) {
           gone ??= now;
-          return now - gone > GONE_MS;
+          return now - gone > STABLE_MS;
         }
         gone = undefined;
         // The agents ignore keys for a moment after the question appears.
         if (now - pressed > KEY_MS) {
           pressed = now;
+          // Before the key, because the agent can take it even when the driver does not confirm it in time.
+          if (key === this.#profile.denyKey) this.#deniedTurn = this.#turn;
           await this.#input(() => this.tui.press(key), limit);
         }
         return undefined;
@@ -439,18 +443,20 @@ class AgentTerminal implements Terminal {
   /** The text that `expect()` searches. */
   #output({ lines, text }: Screen): string {
     if (this.#prompt === undefined) return text;
-    // Without the prompt on the screen, the output below it pushed it out.
-    return this.#conversation(lines)
-      .slice(this.#endOfPrompt(lines) ?? 0)
-      .join("\n");
+    return this.#findPrompt(lines).output;
   }
 
-  #conversation(lines: readonly string[]): readonly string[] {
-    return lines.slice(0, this.#profile.findInput(lines));
-  }
-
-  #endOfPrompt(lines: readonly string[]): number | undefined {
-    return endOfPrompt(this.#conversation(lines), this.#prompt!, this.#profile.promptSign);
+  #findPrompt(lines: readonly string[]): PromptOnScreen {
+    const { findInput, promptSign } = this.#profile;
+    const conversation = lines.slice(0, findInput(lines));
+    const occurrence = this.#turn === 1 ? "first" : "last";
+    const end = endOfPrompt(conversation, this.#prompt!, promptSign, occurrence);
+    return {
+      count: startsOfPrompt(conversation, this.#prompt!, promptSign).length,
+      end,
+      // Without the prompt on the screen, the output below it pushed it out.
+      output: conversation.slice(end ?? 0).join("\n"),
+    };
   }
 
   #isEntered({ lines }: Screen, prompt: string): boolean {
@@ -461,11 +467,45 @@ class AgentTerminal implements Terminal {
   }
 
   async #untilReady(limit: Limit): Promise<void> {
+    // The agent can look idle for a moment while a command of its turn runs, so the screen is not enough.
+    const isOver = () =>
+      this.#session.server.isTurnComplete() || (this.#turn > 0 && this.#deniedTurn === this.#turn);
+    // A screen from before the end of the turn proves nothing, so the turn must be over before the read.
+    let wasOver = isOver();
     await this.#until(
       "accept a prompt",
-      ({ lines, exit }) => !exit && this.#profile.isReady(lines),
+      async (screen) => {
+        const isCurrent = wasOver && isOver();
+        wasOver = isOver();
+        if (!isCurrent || screen.exit || !this.#profile.isReady(screen.lines)) return false;
+        return this.#isIdle(screen, limit);
+      },
       limit,
     );
+  }
+
+  async #isIdle({ lines }: Screen, limit: Limit): Promise<boolean> {
+    if (!this.#profile.isBusy(lines)) return true;
+    const row = this.#profile.findProgress?.(lines);
+    if (row === undefined) return false;
+    return this.#inTime(this.#isReply(row, lines[row]!), "show whether it works", limit);
+  }
+
+  /**
+   * Tells whether a line that looks like progress is a reply. Only progress has dim text after its sign and the
+   * space behind it. Without a clear answer, the agent still works. The line can have changed since the last read, and
+   * then it proves nothing.
+   */
+  async #isReply(row: number, line: string): Promise<boolean> {
+    const { tui } = this.#launch;
+    try {
+      const { cols } = await tui.getSize();
+      const cells = await tui.cells(0, row, cols, 1);
+      const text = cells.map(({ char }) => char).join("");
+      return text.trimEnd() === line && cells.slice(2).every(({ dim }) => !dim);
+    } catch {
+      return false;
+    }
   }
 
   /** Repeats a check on the current screen until it returns something other than false or undefined. */
@@ -476,7 +516,7 @@ class AgentTerminal implements Terminal {
   ): Promise<T> {
     for (;;) {
       this.#checkOpen();
-      const screen = await this.#inTime(this.#read(), what, limit);
+      const screen = await this.#inTime(this.#launch.read(), what, limit);
       if (this.#timedOut) throw this.#tooLate(what);
       const found = await check(screen);
       this.#checkTime(what, limit);
@@ -515,7 +555,7 @@ class AgentTerminal implements Terminal {
   }
 
   #late(what: string, { timeoutMs }: Limit): ScreenError {
-    const { exit } = this.#last;
+    const { exit } = this.#launch.last;
     if (exit) return this.#ending(what, exit);
     return this.#failure(`The agent did not ${what} within ${timeoutMs} ms.`);
   }
@@ -534,24 +574,11 @@ class AgentTerminal implements Terminal {
     const { issues } = this.#session.server.verify();
     // Missing steps are normal while the session is open.
     const rejected = issues.filter(({ code }) => code !== "missing-step");
-    const { text } = this.#last;
+    const { text } = this.#launch.last;
     return new ScreenError(
       [message, ...rejected.map((issue) => issue.message), "Screen:", text].join("\n"),
       text,
     );
-  }
-
-  async #read(): Promise<Screen> {
-    if (this.#timedOut) return this.#last;
-    const { text, exited, exit_signal: signal } = await this.tui.state();
-    const lines = linesOf(text);
-    const ended = exited !== null || signal !== null;
-    this.#last = {
-      // An agent that ended has cleared its screen.
-      ...(ended && text.trim() === "" ? this.#last : { text: lines.join("\n").trimEnd(), lines }),
-      exit: ended ? { code: signal === null ? exited : null } : undefined,
-    };
-    return this.#last;
   }
 
   async #input(action: () => Promise<void>, limit: Limit): Promise<void> {
@@ -564,7 +591,7 @@ class AgentTerminal implements Terminal {
     } catch (error) {
       if (error instanceof ScreenError) throw error;
       this.#checkOpen();
-      const { exit } = await this.#inTime(this.#read(), what, limit);
+      const { exit } = await this.#inTime(this.#launch.read(), what, limit);
       if (this.#timedOut) throw this.#tooLate(what);
       if (!exit) throw error;
       throw this.#failure(`The agent ended with ${describeExit(exit)} before it received the input.`);

@@ -21,10 +21,15 @@ Windows is not supported.
 
 ## Limits of a run
 
-- One prompt and one turn per session. There is no resume. For an [external session](external.md),
-  prepare the environment before starting the agent or its terminal server.
+- `run()` and `determinalism with` have one prompt and one turn. A [conversation](scenarios.md#conversations)
+  needs a terminal session or an external session. All its turns run in one process. There is no resume.
+- For an [external session](external.md), prepare the environment before starting the agent or its terminal
+  server.
 - The new user message must contain the original prompt. A slash command can fail if the agent
   replaces the prompt with its expansion.
+- After the first turn, the agent must send every earlier tool call and reply of the model again, in the same
+  order. The model compares the call IDs and the reply texts, and it rejects a history that was shortened or
+  summarized.
 
 ### Terminal sessions
 

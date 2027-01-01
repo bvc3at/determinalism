@@ -30,10 +30,14 @@ optional, such as generating a title, choose a [background rule](scenarios.md#ba
 that matches a distinctive instruction. A broad rule can hide an unrelated request because it also
 searches earlier messages.
 
+In a conversation, messages name the turn and the step, such as `turn 2, step 1`. The message
+`it does not continue the conversation` lists what the model said earlier according to the request, and what it
+really said. The agent then lost, changed or shortened its history, or it is another conversation.
+
 | Code | Meaning | What to check |
 | --- | --- | --- |
 | `unexpected-request` | A request does not belong to the scenario | The reason in the message and the matching journal entry |
-| `duplicate-step` | The agent repeated a request that was already answered | Retries of the agent, for example after a lost connection |
+| `duplicate-step` | The agent repeated a request that was already answered | Retries of the agent, for example after a lost connection. After the first turn of a [conversation](scenarios.md#conversations), also whether the agent started a new conversation with the same prompt |
 | `missing-result` | The request has no result for the current call | Whether the agent refused the call |
 | `wrong-call-id` | The result belongs to another call | Hooks or wrappers that change the conversation |
 | `unexpected-result` | The tool ran, but its result is not the expected one | `Output:` in the message. Then `expect` and `expectError` of the step |

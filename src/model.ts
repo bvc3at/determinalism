@@ -1,14 +1,21 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type Fixture, type FixtureResponse, type JournalEntry, LLMock } from "@copilotkit/aimock";
-import type { AgentProfile, BackgroundRule, NativeCall, Permissions } from "./agents/profile.ts";
-import { SetupError } from "./errors.ts";
-import type { Scenario, Step, ToolStep } from "./scenario.ts";
+import { type FixtureResponse, type JournalEntry, LLMock } from "@copilotkit/aimock";
+import type { AgentProfile, BackgroundRule, Permissions } from "./agents/profile.ts";
+import {
+  ConversationState,
+  capitalize,
+  describePosition,
+  type MismatchCode,
+  type PlannedStep,
+  type Refusal,
+} from "./conversation.ts";
+import type { Model, Step } from "./scenario.ts";
 import type { ModelRequest, ToolResult } from "./wire.ts";
 
 export type Outcome =
-  /** Served by a scenario step. Steps are numbered from 1. */
-  | { kind: "step"; step: number; action: Step["type"] }
+  /** Served by a scenario step. Steps are numbered from 1, and so are the turns of a conversation. */
+  | { kind: "step"; turn?: number; step: number; action: Step["type"] }
   /** Served by a known optional background rule. */
   | { kind: "background"; rule: string }
   /** Not part of the scenario. */
@@ -32,14 +39,15 @@ export interface JournalRecord {
   toolResults: ToolResult[];
   /** Request body as sent. Undefined for requests outside the model endpoint. */
   body?: unknown;
+  /**
+   * Why a request of a conversation was rejected. It is the same issue as in the result. When the model
+   * is a single scenario, only the result has it.
+   */
+  issue?: Issue;
 }
 
 export type IssueCode =
-  | "unexpected-request"
-  | "duplicate-step"
-  | "missing-result"
-  | "wrong-call-id"
-  | "unexpected-result"
+  | MismatchCode
   | "missing-step"
   | "credentials"
   | "timeout"
@@ -54,12 +62,14 @@ export interface Issue {
   message: string;
   /** Position in the journal, from 1. */
   request?: number;
-  /** Position in the scenario, from 1. */
+  /** Turn of a conversation, from 1. Undefined when the model is a single scenario. */
+  turn?: number;
+  /** Position in the scenario of the turn, from 1. */
   step?: number;
 }
 
 export interface ModelOptions {
-  scenario: Scenario;
+  model: Model;
   profile: AgentProfile;
   workspace: string;
   /** Undefined when nobody knows it yet. Then no step is served before `expectPrompt()`. */
@@ -80,19 +90,23 @@ export interface ModelServer {
   url: string;
   /** Native tools that the scenario calls. */
   tools: string[];
-  /** Sets the user message that the first request must contain. */
+  /** Sets the user message that the first request of the next turn must contain. */
   expectPrompt(prompt: string): void;
+  /** Throws when the model has no turn for another prompt. */
+  checkNextTurn(): void;
+  /** Tells whether the agent received the whole reply of every turn that has a prompt. */
+  isTurnComplete(): boolean;
   /** Compares the requests received so far with the scenario. Also works after stop(). */
   verify(): ModelVerification;
   /** Closes the server and its connections. Can be repeated. */
   stop(): Promise<void>;
 }
 
-type PlannedStep =
-  | { action: ToolStep["type"]; step: ToolStep; callId: string; call: NativeCall }
-  | { action: "reply"; text: string };
-
-type Mismatch = Pick<Issue, "code" | "message">;
+/** How the server answers one model request. */
+type Decision = { response: FixtureResponse } & (
+  | { outcome: Exclude<Outcome, { kind: "rejected" }> }
+  | { outcome: { kind: "rejected" }; refusal: Refusal }
+);
 
 /** A request that never reached the model endpoint. */
 interface StrayRequest {
@@ -102,76 +116,56 @@ interface StrayRequest {
 }
 
 const STRAY_STATUS = 404;
+/** Connects the journal of AIMock with the decisions of this module. The agent never sends it. */
+const REQUEST_ID = "x-determinalism-request";
 
 /** Starts a fresh model server on loopback. All of its state belongs to one run. */
 export async function startModel(options: ModelOptions): Promise<ModelServer> {
-  const { profile } = options;
-  let { prompt } = options;
-  /** Requests received before the prompt was known. */
-  let unprompted = 0;
-  const plan = planSteps(options);
-  const outcomes = new Map<Fixture, Outcome>();
-  const mock = new LLMock({ listen: false, journalBodyCapBytes: 0, journalMaxEntries: 0 });
+  const { profile, model, workspace, permissions = "scenario" } = options;
+  const conversation = new ConversationState({ model, profile, workspace, permissions });
+  if (options.prompt !== undefined) conversation.expectPrompt(options.prompt);
 
-  const addRule = (
-    outcome: Outcome,
-    response: FixtureResponse,
-    matches: (request: ModelRequest) => boolean,
-  ) => {
-    const fixture: Fixture = {
-      match: {
-        predicate: (_, sent) => {
-          const request = profile.parseRequest(sent?.body);
-          return request !== undefined && matches(request);
-        },
-      },
-      response,
+  // A copy, because the caller can change its list during the session.
+  const background = (options.background ?? []).map(({ name, textIncludes, reply }) => ({
+    name,
+    textIncludes,
+    reply,
+  }));
+
+  const decide = (request: ModelRequest): Decision => {
+    const step = conversation.take(request);
+    if (step) {
+      return {
+        outcome: { kind: "step", ...step.position, action: step.action },
+        response: toResponse(step),
+      };
+    }
+    const rule = findBackgroundRule(request, profile, background);
+    if (rule) {
+      return { outcome: { kind: "background", rule: rule.name }, response: { content: rule.reply } };
+    }
+    return {
+      outcome: { kind: "rejected" },
+      refusal: conversation.refuse(request),
+      response: reject(profile),
     };
-    outcomes.set(fixture, outcome);
-    mock.addFixture(fixture);
   };
 
-  // Only the next step can be served. AIMock evaluates every rule at most once per request and
-  // synchronously, so simultaneous requests cannot take the same step. One request cannot match two
-  // adjacent steps either, because call IDs are unique.
-  let next = 0;
-  plan.forEach((planned, index) => {
-    addRule(
-      { kind: "step", step: index + 1, action: planned.action },
-      toResponse(planned),
-      (request) => {
-        if (index !== next || findMismatch(plan, index, request, prompt)) return false;
-        next += 1;
-        return true;
-      },
-    );
-  });
-  for (const { name, reply, matches } of profile.background) {
-    addRule(
-      { kind: "background", rule: name },
-      { content: reply },
-      (request) => request.tools.length === 0 && request.toolResults.length === 0 && matches(request),
-    );
-  }
-  for (const { name, reply, textIncludes } of options.background ?? []) {
-    addRule(
-      { kind: "background", rule: name },
-      { content: reply },
-      (request) => request.tools.length === 0 && request.text.includes(textIncludes),
-    );
-  }
-  const rejection: Fixture = {
+  // AIMock calls the response factory at most once per request, and a decision is synchronous, so
+  // simultaneous requests cannot take the same step. Later prompts and steps do not change a decision.
+  const decisions = new Map<string, Decision>();
+  const mock = new LLMock({ listen: false, journalBodyCapBytes: 0, journalMaxEntries: 0 });
+  mock.addFixture({
     match: { predicate: () => true },
-    response: {
-      status: profile.rejectStatus,
-      error: {
-        type: "invalid_request_error",
-        message: "determinalism: this request is not part of the scenario",
-      },
+    response: (_, sent) => {
+      const request = profile.parseRequest(sent?.body);
+      const id = sent?.headers[REQUEST_ID];
+      if (request === undefined || id === undefined) return reject(profile);
+      const decision = decide(request);
+      decisions.set(id, decision);
+      return decision.response;
     },
-  };
-  outcomes.set(rejection, { kind: "rejected" });
-  mock.addFixture(rejection);
+  });
 
   // AIMock does not journal unknown paths and answers some of them, so only the model endpoint
   // reaches it. This server records everything else.
@@ -179,8 +173,8 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
   let foreignCredentials = 0;
   // AIMock does not return its journal after it stopped.
   let entries = () => mock.getRequests();
-  const verify = () =>
-    verifyJournal(plan, prompt, unprompted, profile, toRecords(entries(), strays, outcomes, profile));
+  const verify = () => verifyJournal(conversation, profile, entries(), strays, decisions);
+  let received = 0;
   let reported = 0;
   const reportEvents = () => {
     if (!options.onEvent) return;
@@ -207,6 +201,13 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     ].filter((value) => value !== undefined);
     if (credentials.some((value) => value !== options.apiKey)) foreignCredentials += 1;
     if (method === "POST" && path === profile.endpoint) {
+      received += 1;
+      const id = String(received);
+      request.headers[REQUEST_ID] = id;
+      response.once("finish", () => {
+        const outcome = decisions.get(id)?.outcome;
+        if (outcome?.kind === "step" && outcome.action === "reply") conversation.completeTurn();
+      });
       mock
         .requestHandler(request, response)
         // AIMock sends no response when the client disconnects during the upload.
@@ -236,11 +237,10 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
   let stopped: Promise<void> | undefined;
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    tools: [...new Set(plan.flatMap((step) => (step.action === "reply" ? [] : [step.call.name])))],
-    expectPrompt: (sent) => {
-      unprompted = entries().length + strays.length;
-      prompt = sent;
-    },
+    tools: conversation.tools,
+    expectPrompt: (prompt) => conversation.expectPrompt(prompt),
+    checkNextTurn: () => conversation.checkNextTurn(),
+    isTurnComplete: () => conversation.isTurnComplete,
     verify: () => {
       const verification = verify();
       if (foreignCredentials > 0) {
@@ -258,221 +258,90 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
         server.closeAllConnections();
         await closed;
-        const received = mock.getRequests();
-        entries = () => received;
+        const last = mock.getRequests();
+        entries = () => last;
         await mock.stop();
       })()),
   };
 }
 
-function planSteps({
-  scenario,
-  profile,
-  workspace,
-  permissions = "scenario",
-}: ModelOptions): PlannedStep[] {
-  const ids = new Set<string>();
-  return scenario.steps.map((step, index) => {
-    if (step.type === "reply") return { action: "reply", text: step.text };
-    const label = `Step ${index + 1} (${step.type})`;
-    const call = profile.toNativeCall(step, workspace, permissions);
-    if (!call) {
-      throw new SetupError(
-        `${label}: ${profile.name} has no native tool for "${step.type}". ` +
-          "Use shell(), or call a native tool with tool(name, input).",
-      );
-    }
-    const callId = step.id ?? `${profile.callIdPrefix}${index + 1}`;
-    if (ids.has(callId)) throw new SetupError(`${label}: call ID "${callId}" is already used.`);
-    ids.add(callId);
-    return { action: step.type, step, callId, call };
-  });
+function findBackgroundRule(
+  request: ModelRequest,
+  profile: AgentProfile,
+  extra: readonly BackgroundRule[],
+): Pick<BackgroundRule, "name" | "reply"> | undefined {
+  if (request.tools.length > 0) return undefined;
+  const known = profile.background.find(
+    ({ matches }) => request.toolResults.length === 0 && matches(request),
+  );
+  return known ?? extra.find(({ textIncludes }) => request.text.includes(textIncludes));
 }
 
 function toResponse(planned: PlannedStep): FixtureResponse {
   if (planned.action === "reply") return { content: planned.text };
-  const { callId, call } = planned;
+  const { callId, tool, input } = planned;
+  return { toolCalls: [{ id: callId, name: tool, arguments: input }] };
+}
+
+function reject({ rejectStatus }: AgentProfile): FixtureResponse {
   return {
-    toolCalls: [{ id: callId, name: call.name, arguments: JSON.stringify(call.input) }],
+    status: rejectStatus,
+    error: {
+      type: "invalid_request_error",
+      message: "determinalism: this request is not part of the scenario",
+    },
   };
 }
 
-/** Explains why a request is not the one that `plan[index]` answers. Undefined means it is. */
-function findMismatch(
-  plan: readonly PlannedStep[],
-  index: number,
-  request: ModelRequest,
-  prompt: string | undefined,
-): Mismatch | undefined {
-  if (request.tools.length === 0) {
-    return unexpected("it offers no tools and matches no background rule");
-  }
-  const current = plan[index]!;
-  if (current.action !== "reply" && !request.tools.includes(current.call.name)) {
-    return unexpected(
-      `the agent does not offer the tool "${current.call.name}". Offered: ${request.tools.join(", ")}`,
-    );
-  }
-  const previous = plan[index - 1];
-  if (previous === undefined || previous.action === "reply") {
-    if (request.toolResults.length > 0) {
-      return unexpected(`it returns ${describeResults(request.toolResults)} before any tool call`);
-    }
-    if (prompt === undefined) return unexpected("no prompt was sent yet");
-    if (!request.newUserText.includes(prompt)) {
-      return unexpected("its new user message does not contain the prompt");
-    }
-    return undefined;
-  }
-  return findResultMismatch(previous.callId, previous.step, request.toolResults);
-}
-
-function findResultMismatch(
-  callId: string,
-  step: ToolStep,
-  results: readonly ToolResult[],
-): Mismatch | undefined {
-  if (results.length === 0) {
-    return { code: "missing-result", message: `it has no result for the current call "${callId}"` };
-  }
-  const result = results.find((candidate) => candidate.callId === callId);
-  if (!result) {
-    return {
-      code: "wrong-call-id",
-      message: `it returns ${describeResults(results)} instead of the current call "${callId}"`,
-    };
-  }
-  if (results.length > 1) {
-    return unexpected(`it returns ${describeResults(results)}, but only "${callId}" was called`);
-  }
-  // Also for native calls: the scenario cannot name the session in which the command continues.
-  if (result.isRunning) {
-    return {
-      code: "unexpected-result",
-      message:
-        `the command of "${callId}" is still running, so its result is incomplete. ` +
-        `Output: ${quote(result.output)}`,
-    };
-  }
-  if (step.type === "shell" && result.isError === undefined) {
-    return {
-      code: "unexpected-result",
-      message:
-        `the result of "${callId}" has no exit status, so the command did not run to its end. ` +
-        `Output: ${quote(result.output)}`,
-    };
-  }
-  const expectError = step.expectError ?? false;
-  if (result.isError !== undefined && result.isError !== expectError) {
-    return {
-      code: "unexpected-result",
-      message:
-        `the call "${callId}" ${result.isError ? "failed" : "succeeded"}, ` +
-        `but the scenario expects it to ${expectError ? "fail" : "succeed"}. ` +
-        `Output: ${quote(result.output)}`,
-    };
-  }
-  if (step.expect !== undefined && !result.output.includes(step.expect)) {
-    return {
-      code: "unexpected-result",
-      message:
-        `the result of "${callId}" does not contain ${quote(step.expect)}. ` +
-        `Output: ${quote(result.output)}`,
-    };
-  }
-  return undefined;
-}
-
-function toRecords(
+function verifyJournal(
+  conversation: ConversationState,
+  profile: AgentProfile,
   entries: readonly JournalEntry[],
   strays: readonly StrayRequest[],
-  outcomes: ReadonlyMap<Fixture, Outcome>,
-  profile: AgentProfile,
-): JournalRecord[] {
-  const records = entries.map(
-    (entry): JournalRecord => ({
-      method: entry.method,
-      path: entry.path,
-      status: entry.response.status,
-      // AIMock answers malformed bodies itself, without a fixture.
-      outcome: (entry.response.fixture && outcomes.get(entry.response.fixture)) ?? {
-        kind: "rejected",
-      },
-      toolResults: profile.parseRequest(entry.requestBody)?.toolResults ?? [],
-      body: entry.requestBody,
-    }),
-  );
-  // From the last to the first, so an insertion does not shift the positions still to come.
-  for (const { before, record } of strays.toReversed()) records.splice(before, 0, record);
-  return records;
-}
-
-function verifyJournal(
-  plan: readonly PlannedStep[],
-  latestPrompt: string | undefined,
-  unprompted: number,
-  profile: AgentProfile,
-  journal: JournalRecord[],
+  decisions: ReadonlyMap<string, Decision>,
 ): ModelVerification {
-  const issues: Issue[] = [];
-  const served = new Set<number>();
-  journal.forEach(({ outcome, method, path, status, body }, position) => {
-    if (outcome.kind === "step") served.add(outcome.step - 1);
-    if (outcome.kind !== "rejected") return;
-    // The reason of a rejection does not change when the prompt becomes known later.
-    const prompt = position < unprompted ? undefined : latestPrompt;
-    const request = position + 1;
-    const describe = (message: string) => `Request ${request} was rejected: ${message}.`;
+  const requests = entries.map((entry): { record: JournalRecord; refusal: Refusal | undefined } => {
+    // AIMock answers malformed bodies itself, without a decision.
+    const decision = decisions.get(entry.headers[REQUEST_ID] ?? "");
+    const { method, path, requestBody: body, response } = entry;
+    const { status } = response;
     const parsed = profile.parseRequest(body);
-    if (!parsed) {
-      const message = describe(`${method} ${path} (status ${status}) is not a model request`);
-      issues.push({ code: "unexpected-request", message, request });
-      return;
-    }
-    const repeated = [...served].find(
-      (index) => findMismatch(plan, index, parsed, prompt) === undefined,
-    );
-    if (repeated !== undefined) {
-      const message = describe(`step ${repeated + 1} was already served`);
-      issues.push({ code: "duplicate-step", message, request, step: repeated + 1 });
-      return;
-    }
-    const next = plan.findIndex((_, index) => !served.has(index));
-    if (next === -1) {
-      const message = describe("the scenario is already complete");
-      issues.push({ code: "unexpected-request", message, request });
-      return;
-    }
-    const mismatch =
-      findMismatch(plan, next, parsed, prompt) ?? unexpected(`AIMock refused it (status ${status})`);
-    issues.push({
-      code: mismatch.code,
-      message: describe(`${mismatch.message} (waiting for step ${next + 1})`),
-      request,
-      step: next + 1,
-    });
+    const record: JournalRecord = {
+      method,
+      path,
+      status,
+      outcome: decision?.outcome ?? { kind: "rejected" },
+      toolResults: parsed?.toolResults ?? [],
+      body,
+    };
+    if (decision) return { record, refusal: "refusal" in decision ? decision.refusal : undefined };
+    const message = parsed ? `AIMock refused it (status ${status})` : notModelRequest(record);
+    return { record, refusal: { code: "unexpected-request", message } };
   });
-  plan.forEach((planned, index) => {
-    if (served.has(index)) return;
-    issues.push({
-      code: "missing-step",
-      message: `Step ${index + 1} (${planned.action}) was never served.`,
-      step: index + 1,
-    });
+  // From the last to the first, so an insertion does not shift the positions still to come.
+  for (const { before, record } of strays.toReversed()) {
+    const message = notModelRequest(record);
+    requests.splice(before, 0, { record, refusal: { code: "unexpected-request", message } });
+  }
+  const refusals = requests.flatMap(({ record, refusal }, index): Issue[] => {
+    if (!refusal) return [];
+    const request = index + 1;
+    const { code, message, ...position } = refusal;
+    const text = `Request ${request} was rejected: ${message}.`;
+    const issue: Issue = { code, message: text, request, ...position };
+    // Without turns, the records keep their form.
+    if (conversation.hasTurns) record.issue = issue;
+    return [issue];
   });
-  return { journal, issues };
+  const missing = conversation.missing.map(({ position, action }): Issue => {
+    const message = `${capitalize(describePosition(position))} (${action}) was never served.`;
+    return { code: "missing-step", message, ...position };
+  });
+  return { journal: requests.map(({ record }) => record), issues: [...refusals, ...missing] };
 }
 
-function unexpected(message: string): Mismatch {
-  return { code: "unexpected-request", message };
-}
-
-function describeResults(results: readonly ToolResult[]): string {
-  return `a result for ${results.map((result) => `"${result.callId}"`).join(", ")}`;
-}
-
-function quote(text: string, limit = 400): string {
-  return JSON.stringify(text.length > limit ? `${text.slice(0, limit)}…` : text);
+function notModelRequest({ method, path, status }: JournalRecord): string {
+  return `${method} ${path} (status ${status}) is not a model request`;
 }
 
 function listen(server: Server): Promise<void> {

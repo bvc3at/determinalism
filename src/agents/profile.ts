@@ -77,6 +77,18 @@ export interface TerminalProfile {
   promptSign: string;
   /** The agent accepts a prompt. */
   isReady(lines: readonly string[]): boolean;
+  /** The agent works on a turn. It can show its input area at the same time. */
+  isBusy(lines: readonly string[]): boolean;
+  /**
+   * Index of the line that made `isBusy()` return true, when a reply can have the same text at the same place. The agent
+   * draws only its own progress in dim text. Undefined when no reply can look like that.
+   */
+  findProgress?(lines: readonly string[]): number | undefined;
+  /**
+   * The end of the output of a turn that stays as it is, for an agent that changes the rest after the turn. Undefined
+   * when the agent only adds to its output.
+   */
+  keptOutput?(output: string): string;
   /** Index of the first line of the input area. Undefined while there is none, as during a dialog. */
   findInput(lines: readonly string[]): number | undefined;
   /** What the input area shows instead of a long pasted prompt. */

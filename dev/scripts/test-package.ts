@@ -58,13 +58,24 @@ try {
   // Checks the declarations too, because skipLibCheck is off. A user may not have @types/node.
   await writeFile(
     join(project, "types.ts"),
-    `import * as api from "${name}";\nexport const names: string[] = Object.keys(api);\n`,
+    `import * as api from "${name}";
+import { codex, conversation, type Model, reply, type Session, shell, turn } from "${name}";
+export const names: string[] = Object.keys(api);
+const again = turn(shell("ls"), reply("DONE"));
+export const model: Model = conversation(again, again);
+export const announce = (session: Session): void => session.expectPrompt("Again");
+export const run = () => codex.run({ model: again, prompt: "Go" });
+// @ts-expect-error A headless run has one turn.
+export const wrong = () => codex.run({ model: conversation(again, again), prompt: "Go" });
+`,
   );
-  run(
-    join(bin, "tsc"),
-    ["--noEmit", "--strict", "--module", "nodenext", "--target", "es2023", "types.ts"],
-    project,
-  );
+  const checkTypes = (file: string, ...options: string[]) =>
+    run(
+      join(bin, "tsc"),
+      ["--noEmit", "--strict", "--module", "nodenext", "--target", "es2023", ...options, file],
+      project,
+    );
+  checkTypes("types.ts");
 
   step("the first example of the README works");
   const readme = await readFile(join(root, "README.md"), "utf8");
@@ -81,6 +92,50 @@ try {
     PATH: `${agents}${delimiter}${process.env.PATH}`,
     TMPDIR: temporary,
   });
+
+  // No agent runs here. The scripted TUI answers the model like one.
+  const terminal = `import assert from "node:assert/strict";
+import { codex, conversation, reply, shell, turn } from "${name}";
+import { openTerminal } from "${name}/terminal";
+const again = turn(shell("printf PROOF", { expect: "PROOF" }), reply("ALL-DONE"));
+const binary = ${JSON.stringify(join(root, "test/support/scripted-tui.mjs"))};
+const terminal = await openTerminal(codex, { model: conversation(again, again), binary });
+try {
+  for (const prompt of ["Go", "Go"]) {
+    await terminal.send(prompt);
+    await terminal.expect("ALL-DONE");
+  }
+  const { journal } = await terminal.finish();
+  assert.equal(journal.filter(({ outcome }) => outcome.kind === "step").length, 4);
+} finally {
+  await terminal.close();
+}
+`;
+  await writeFile(join(project, "terminal.ts"), terminal);
+
+  step("the terminal types need no Node.js types");
+  const { devDependencies } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+  const install = (dependency: string) => {
+    const wanted = `${dependency}@${devDependencies[dependency]}`;
+    run("npm", ["install", "--no-audit", "--no-fund", "--silent", wanted], project);
+  };
+  install("@microsoft/tui-test");
+  await writeFile(
+    join(project, "terminal-types.ts"),
+    `import { codex, conversation, reply, turn } from "${name}";
+import { openTerminal, type Terminal, type TerminalOptions } from "${name}/terminal";
+export const options: TerminalOptions = { model: conversation(turn(reply("DONE"))) };
+export const open = (): Promise<Terminal> => openTerminal(codex, options);
+`,
+  );
+  // The declarations of the driver use Symbol.asyncDispose, which es2023 does not have.
+  checkTypes("terminal-types.ts", "--lib", "es2023,esnext.disposable");
+
+  step("a terminal session works with the optional driver");
+  install("@types/node");
+  // The step before checked the declarations. This file uses Node.js itself.
+  checkTypes("terminal.ts", "--skipLibCheck", "--types", "node");
+  run("node", ["terminal.ts"], project, { ...process.env, TMPDIR: temporary });
 
   console.log(`${name} ${version} works as a package.`);
 } finally {

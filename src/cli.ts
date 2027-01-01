@@ -27,7 +27,7 @@ agent itself. It runs in the current directory, with the isolated environment of
 
 Options:
   --agent <name>          codex or claude. Required
-  --scenario <file>       The scenario as JSON. Required
+  --scenario <file>       The scenario as JSON, with one turn. Required
   --prompt <text>         The message that the command will send to the agent. Required
   --binary <path>         The agent executable. Default: the agent name, looked up on PATH
   --model-only            Do not look for an agent executable

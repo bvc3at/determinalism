@@ -3,7 +3,7 @@ import { SetupError } from "./errors.ts";
 
 /** What the model requires from a tool call before it continues. */
 export interface ToolExpectation {
-  /** Call ID sent to the agent. Generated from the step number when omitted. */
+  /** Call ID sent to the agent. Generated from the numbers of the turn and the step when omitted. */
   id?: string;
   /** Text that the tool result must contain. */
   expect?: string;
@@ -52,6 +52,14 @@ export interface Scenario {
   readonly steps: readonly Step[];
 }
 
+/** Scenarios that follow each other in one conversation. Each one answers a new user message. */
+export interface Conversation {
+  readonly turns: readonly Scenario[];
+}
+
+/** Everything that can describe a model: one turn, or a conversation of several turns. */
+export type Model = Scenario | Conversation;
+
 export function shell(command: string, expectation: ToolExpectation = {}): ShellStep {
   return { type: "shell", command, ...expectation };
 }
@@ -82,6 +90,49 @@ export function scenario(steps: readonly Step[]): Scenario {
   return deepFreeze({ steps: structuredClone(steps) as Step[] });
 }
 
+/** Short form of `scenario()` for the turns of a conversation. */
+export function turn(...steps: Step[]): Scenario {
+  return scenario(steps);
+}
+
+/** Puts turns in an order. The same turn can occur several times. Returns an immutable copy. */
+export function conversation(...turns: Scenario[]): Conversation {
+  if (turns.length === 0) throw new SetupError("A conversation needs at least one turn.");
+  const ids = new Set<string>();
+  const copies = turns.map((value: unknown, index) => {
+    if (isPlainObject(value) && "turns" in value) {
+      throw new SetupError(`Turn ${index + 1} is a conversation. A conversation contains only turns.`);
+    }
+    if (!isPlainObject(value) || !("steps" in value)) {
+      const actual = isPlainObject(value) ? "an object without them" : describe(value);
+      throw new SetupError(`Turn ${index + 1} must be a scenario with "steps", not ${actual}.`);
+    }
+    validateSteps(value.steps, { turn: index + 1, ids });
+    return { steps: structuredClone(value.steps) };
+  });
+  return deepFreeze({ turns: copies });
+}
+
+export function isConversation(model: Model): model is Conversation {
+  return "turns" in model;
+}
+
+/** Copies and validates a model. It is plain data, so the caller may have built it without a constructor. */
+export function copyModel(model: Model): Model {
+  const value: unknown = model;
+  if (!isPlainObject(value)) {
+    throw new SetupError(`"model" must be a scenario or a conversation, not ${describe(value)}.`);
+  }
+  if ("steps" in value && "turns" in value) {
+    throw new SetupError('"model" must have either "steps" or "turns", not both.');
+  }
+  if (!isConversation(model)) return scenario(model.steps);
+  if (!Array.isArray(model.turns)) {
+    throw new SetupError(`The turns of a conversation must be a list, not ${describe(model.turns)}.`);
+  }
+  return conversation(...model.turns);
+}
+
 /**
  * Reads the JSON form of a scenario, which is what `JSON.stringify()` writes for one. In a file, a
  * field that no step has is a mistake, so it is rejected.
@@ -92,6 +143,12 @@ export function parseScenario(json: string): Scenario {
     value = JSON.parse(json);
   } catch (error) {
     throw new SetupError(`The scenario is not valid JSON: ${(error as Error).message}`);
+  }
+  if (isPlainObject(value) && "turns" in value) {
+    throw new SetupError(
+      "The file has a conversation, but `determinalism with` plays one turn. Use a scenario with " +
+        '"steps", or drive the conversation with open() or openTerminal() in TypeScript.',
+    );
   }
   if (!isPlainObject(value) || !Array.isArray(value.steps)) {
     throw new SetupError(`A scenario must be an object with a list of "steps", not ${describe(value)}.`);
@@ -122,15 +179,22 @@ const FIELDS: Record<Step["type"], Record<string, FieldType>> = {
 };
 const EXPECTATION_FIELDS = ["id", "expect", "expectError"];
 
-/** Accepts any value, because plain JavaScript and JSON do not respect the types. */
-function validateSteps(steps: unknown): asserts steps is Step[] {
+/**
+ * Accepts any value, because plain JavaScript and JSON do not respect the types. The turns of a
+ * conversation share their call IDs.
+ */
+function validateSteps(
+  steps: unknown,
+  { turn, ids = new Set() }: { turn?: number; ids?: Set<string> } = {},
+): asserts steps is Step[] {
+  const place = turn === undefined ? "" : `Turn ${turn}: `;
   if (!Array.isArray(steps)) {
-    throw new SetupError(`The steps of a scenario must be a list, not ${describe(steps)}.`);
+    throw new SetupError(`${place}The steps of a scenario must be a list, not ${describe(steps)}.`);
   }
-  if (steps.length === 0) throw new SetupError("A scenario needs at least one step.");
-  const ids = new Set<string>();
-  steps.forEach((value: unknown, index) => {
-    const position = `Step ${index + 1}`;
+  if (steps.length === 0) throw new SetupError(`${place}A scenario needs at least one step.`);
+  // Other than forEach(), entries() does not skip the holes of a sparse list.
+  for (const [index, value] of (steps as unknown[]).entries()) {
+    const position = turn === undefined ? `Step ${index + 1}` : `Turn ${turn}, step ${index + 1}`;
     const step = validateShape(value, position);
     const label = `${position} (${step.type})`;
     const isLast = index === steps.length - 1;
@@ -139,15 +203,19 @@ function validateSteps(steps: unknown): asserts steps is Step[] {
         throw new SetupError(`${label}: a reply ends the turn, so it must be the last step.`);
       }
       if (step.text.trim() === "") throw new SetupError(`${label}: the text must not be empty.`);
-      return;
+      continue;
     }
     if (isLast) throw new SetupError(`${label}: the last step must be a reply.`);
     validateToolStep(step, label);
     if (step.id !== undefined) {
-      if (ids.has(step.id)) throw new SetupError(`${label}: call ID "${step.id}" is already used.`);
+      if (ids.has(step.id)) {
+        throw new SetupError(
+          `${label}: call ID "${step.id}" is already used. Leave it out to get a generated one.`,
+        );
+      }
       ids.add(step.id);
     }
-  });
+  }
 }
 
 function validateShape(step: unknown, position: string): Step {

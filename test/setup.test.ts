@@ -9,6 +9,7 @@ import {
   type Agent,
   claude,
   codex,
+  conversation,
   type RunOptions,
   reply,
   SetupError,
@@ -48,6 +49,11 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
     [{ timeoutMs: Number.POSITIVE_INFINITY }, /"timeoutMs" must be an integer/],
     [{ prompt: "" }, /"prompt" must not be empty/],
     [{ args: 5 as never }, /"args" must be a list of strings/],
+    // The turns are checked before the library even looks for the agent.
+    [
+      { model: conversation(model) as never, binary: "determinalism-no-such-agent" },
+      /^run\(\) has one turn, but "model" is a conversation\./,
+    ],
     [{ files: { "../escape.txt": "" } }, /inside the workspace/],
     [{ model: scenario([write("a.txt", "a"), reply("DONE")]) }, /codex has no native tool for "write"/],
     [{ files: { a: "", "a/b": "" } }, /Cannot create the sandbox: /],

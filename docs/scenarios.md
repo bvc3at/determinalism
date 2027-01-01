@@ -12,7 +12,8 @@ const model = scenario([
 ]);
 ```
 
-`scenario()` validates the steps and returns an immutable copy.
+`scenario()` validates the steps and returns an immutable copy. `turn(...steps)` is a short form of
+`scenario(steps)`.
 
 ## Steps
 
@@ -38,6 +39,40 @@ Every tool step accepts these options:
   it started. To script a command that Codex refuses, use `tool()` and check the message with `expect`.
 - `id`: the call ID. The default is generated from the step number, so it is the same in every run. An ID
   is unique in the scenario and has 1 to 64 letters, digits, `_` or `-`.
+
+## Conversations
+
+A scenario is one turn: it answers one user message and ends with one reply. Put turns in order with
+`conversation()` to answer several messages.
+
+```ts
+import { conversation, reply, shell, turn } from "determinalism";
+
+const saveNote = turn(shell("echo one > note.txt"), reply("SAVED"));
+const readNote = turn(shell("cat note.txt", { expect: "one" }), reply("It says one."));
+
+const model = conversation(saveNote, readNote, readNote);
+```
+
+A turn can occur several times, and each time the agent must run its commands again. Every turn also works
+as a scenario on its own. A conversation contains only turns, not other conversations. `conversation()` needs
+at least one turn and returns an immutable copy, so several sessions can use it. Its JSON form is
+`{ "turns": [{ "steps": [...] }, { "steps": [...] }] }`.
+
+Use a conversation in [a terminal](terminal.md#several-turns) or with
+[an agent that you start yourself](external.md#several-turns). `run()` and `determinalism with` play one
+turn and reject a conversation.
+
+- **A new turn needs its history.** The first request of a turn must have the prompt of this turn. After the
+  first turn, every request must also have all earlier tool calls and replies of the model, in the same order.
+  A repeated request, a late result or a new conversation does not start or continue a turn, even when all
+  texts are the same.
+- **Call IDs.** A call ID is unique in the whole conversation. Leave out `id` in a turn that you use more than
+  once. The generated IDs of the first turn are the same as those of the scenario on its own. Later turns also
+  have the number of the turn in them.
+- **Results.** In the journal and in issues, `turn` and `step` name the position, both from 1. The journal record
+  of a rejected request has the reason in `issue`. A scenario on its own has only `step`, and its reasons are
+  only in the issues of the result.
 
 ## Background requests
 
