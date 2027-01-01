@@ -6,10 +6,10 @@ import type { TuiTest } from "@microsoft/tui-test";
 import { type Agent, profileOf } from "./agent.ts";
 import type { Permissions, TerminalProfile } from "./agents/profile.ts";
 import type { SessionArtifacts } from "./artifacts.ts";
+import { copyHistory, type HistoryExpectation } from "./conversation.ts";
 import { SetupError } from "./errors.ts";
-import type { AgentLaunch } from "./external.ts";
 import type { History } from "./history.ts";
-import { POLL_MS, type Screen, TerminalLaunch } from "./launch.ts";
+import { closeDriver, POLL_MS, type Screen, type Size, TerminalLaunch } from "./launch.ts";
 import type { Issue, JournalRecord } from "./model.ts";
 import { checkTimeout } from "./process.ts";
 import { endOfPrompt, includesText, lettersOf, showsEndOf, startsOfPrompt } from "./screen.ts";
@@ -44,7 +44,7 @@ export interface TerminalOptions extends Omit<OpenOptions, "prompt"> {
    * can call `approve()` or `deny()`. Default: "scenario".
    */
   permissions?: Permissions;
-  /** Time limit for the whole session, from the start of the agent. Default: 60 seconds. */
+  /** Time limit for the whole session, from the first start of the agent. Default: 60 seconds. */
   timeoutMs?: number;
 }
 
@@ -53,7 +53,15 @@ export interface WaitOptions {
   timeoutMs?: number;
 }
 
-/** The files of a terminal session. */
+export interface SendOptions extends WaitOptions {
+  /**
+   * What the model said earlier in the conversation. The first request of the turn must agree with it. In
+   * any case, the agent must continue the conversation of the session with its whole history.
+   */
+  history?: HistoryExpectation;
+}
+
+/** The files of a terminal session. After a restart, they come from the last process of the agent. */
 export interface TerminalArtifacts extends SessionArtifacts {
   /** The screen at the end of the session, before the agent was asked to quit. */
   screen: string;
@@ -61,13 +69,29 @@ export interface TerminalArtifacts extends SessionArtifacts {
   recording: string;
 }
 
+/** One process of the agent. A session has more than one after `stop()` and `resume()`. */
+export interface TerminalProcess {
+  pid: number;
+  /** Null when a signal ended it, or when the terminal did not report its end. */
+  exitCode: number | null;
+  /** File with its last screen, before it was asked to quit. */
+  screen: string;
+  /** File with everything that its terminal received. */
+  recording: string;
+}
+
 export interface TerminalResult extends SessionResult {
   /** Output of the agent's `--version`. */
   version: string;
-  /** Exit code of the agent. Null when a signal ended it. */
+  /**
+   * Exit code of the last agent process. Null when a signal ended it, or when the terminal did not report its
+   * end.
+   */
   exitCode: number | null;
   /** The session exceeded its time limit. */
   timedOut: boolean;
+  /** Every process of the agent, in order. */
+  processes: TerminalProcess[];
   artifacts: TerminalArtifacts;
 }
 
@@ -77,7 +101,10 @@ export interface Terminal {
   readonly version: string;
   readonly workspace: string;
   readonly artifacts: TerminalArtifacts;
-  /** The terminal itself, for input and checks that this interface does not offer. */
+  /**
+   * The terminal itself, for input and checks that this interface does not offer. Every process of the agent
+   * has its own, so read this property again after `resume()`.
+   */
   readonly tui: TuiTest;
   /**
    * Waits until the agent accepts a prompt and no longer works on an earlier one. The agent must have received the
@@ -89,7 +116,7 @@ export interface Terminal {
    * waits until the conversation shows it. The model accepts exactly this prompt, without the whitespace
    * around it. Each turn of the model takes one prompt.
    */
-  send(prompt: string, options?: WaitOptions): Promise<void>;
+  send(prompt: string, options?: SendOptions): Promise<void>;
   /**
    * Waits until the agent shows a text. After `send()`, only text below the prompt counts, and neither
    * the input area nor the status line does. A string also matches when it is wrapped between two words,
@@ -101,6 +128,16 @@ export interface Terminal {
   /** Waits until the agent asks for a permission, and cancels the request. */
   deny(options?: WaitOptions): Promise<void>;
   resize(cols: number, rows: number): Promise<void>;
+  /**
+   * Waits until the agent finished its turn, and ends it together with its terminal. The files, the model and
+   * the history stay available. Then only `resume()`, `finish()` and `close()` can follow.
+   */
+  stop(options?: WaitOptions): Promise<void>;
+  /**
+   * Starts the agent again after `stop()`, and waits until it accepts a prompt. The new process continues the
+   * conversation by the ID that the agent gave it. The next turn proves that it has the whole history.
+   */
+  resume(options?: WaitOptions): Promise<void>;
   /** The text on the screen now. */
   screen(): Promise<string>;
   /** The requests so far, each with the step or rule that answered it. */
@@ -162,26 +199,46 @@ export async function openTerminal(agent: Agent, options: TerminalOptions): Prom
   const driver = await loadDriver();
   const session = await prepareSession(profile, { ...options, prompt: undefined, withAgent: true });
   const { sandbox, env } = session;
-  let tui: TuiTest | undefined;
+  const start: StartAgent = async (args, size) => {
+    let tui: TuiTest | undefined;
+    try {
+      tui = driver.TuiTest.ephemeral("determinalism", {
+        recording: { mode: "always", directory: sandbox.scratch, format: "cast" },
+      });
+      const launch = {
+        command: session.agent!.binary,
+        args,
+        env: { TERM: "xterm-256color", ...env },
+        cwd: sandbox.workspace,
+      };
+      return await TerminalLaunch.start(tui, launch, sandbox, size);
+    } catch (error) {
+      if (tui) await closeDriver(tui);
+      const message = `Cannot start the terminal: ${(error as Error).message}`;
+      throw error instanceof SetupError ? error : new SetupError(message, { cause: error });
+    }
+  };
   try {
-    const launch: AgentLaunch = {
-      command: session.agent!.binary,
-      args: [...(options.args ?? [])],
-      env: { TERM: "xterm-256color", ...env },
-      cwd: sandbox.workspace,
-    };
-    tui = driver.TuiTest.ephemeral("determinalism", {
-      recording: { mode: "always", directory: sandbox.scratch, format: "cast" },
-    });
-    const started = await TerminalLaunch.start(tui, launch, sandbox, { cols, rows });
-    return new AgentTerminal(profile.terminal, session, started, timeoutMs);
+    // A copy, because the caller can change its list before a restart.
+    const args = [...(options.args ?? [])];
+    const size = { cols, rows };
+    const launch = await start(args, size);
+    return new AgentTerminal(profile.terminal, session, launch, { start, args, size, timeoutMs });
   } catch (error) {
-    await tui?.closeQuiet();
-    const message = `Cannot start the terminal: ${(error as Error).message}`;
-    const failure = error instanceof SetupError ? error : new SetupError(message, { cause: error });
-    await session.discard(failure);
-    throw failure;
+    await session.discard(error);
+    throw error;
   }
+}
+
+/** Starts a process of the agent in a new terminal. */
+type StartAgent = (args: string[], size: Size) => Promise<TerminalLaunch>;
+
+interface LaunchOptions {
+  start: StartAgent;
+  /** The arguments of the caller. */
+  args: readonly string[];
+  size: Size;
+  timeoutMs: number;
 }
 
 /** The end of a call. All its waits share it. */
@@ -207,27 +264,45 @@ class AgentTerminal implements Terminal {
   readonly history: History;
   readonly #profile: TerminalProfile;
   readonly #session: Preparation;
-  readonly #launch: TerminalLaunch;
+  readonly #start: StartAgent;
+  readonly #args: readonly string[];
+  /** Size of the terminal of the next process. */
+  #size: Size;
+  /** Every process of the agent, in order. */
+  readonly #launches: TerminalLaunch[];
+  /** The last process has ended, and `resume()` can start another one. */
+  #isStopped = false;
+  /**
+   * The end of a process or the start of the next one, while it goes on. It has its own time limits, and it can
+   * outlast the call that began it.
+   */
+  #change: Promise<unknown> | undefined;
+  /** `stop()` failed after it asked the agent to quit, so the agent can still do it. */
+  #canEndLate = false;
+  /** The process that `stop()` ended, but could not clean up completely. */
+  #unclean: TerminalLaunch | undefined;
   readonly #timeoutMs: number;
+  /** When the session reaches its time limit. */
+  readonly #deadline: number;
   readonly #timer: NodeJS.Timeout;
   /** Number of the last turn that got a prompt. */
   #turn = 0;
+  /** The prompt of that turn. Undefined until the current process gets one. */
   #prompt: string | undefined;
-  #isSending = false;
-  /** The time is over, but the agent can still run. */
-  #isExpired = false;
   /** Number of the last turn that `deny()` ended. The agent does not ask the model for the rest of it. */
   #deniedTurn = 0;
+  /** One of `send()`, `stop()` and `resume()` goes on. */
+  #isBusy = false;
   #timedOut = false;
   /** Ends the calls that wait for the driver. On Linux, the end of the agent does not end its blocked input. */
-  readonly #stopped = new AbortController();
+  readonly #limitReached = new AbortController();
   #ended: Promise<TerminalResult> | undefined;
 
   constructor(
     profile: TerminalProfile,
     session: Preparation,
     launch: TerminalLaunch,
-    timeoutMs: number,
+    { start, args, size, timeoutMs }: LaunchOptions,
   ) {
     this.version = session.agent!.version;
     this.workspace = session.sandbox.workspace;
@@ -237,15 +312,25 @@ class AgentTerminal implements Terminal {
     });
     this.#profile = profile;
     this.#session = session;
-    this.#launch = launch;
+    this.#launches = [launch];
+    this.#start = start;
+    this.#args = args;
+    this.#size = size;
     this.#timeoutMs = timeoutMs;
+    this.#deadline = performance.now() + timeoutMs;
     this.#timer = setTimeout(() => void this.#stopInTime(), timeoutMs);
     // No held response may reach the agent between the limit and its end.
     session.server.interruptAfter(timeoutMs, `The session reached its limit of ${timeoutMs} ms.`);
-    this.history = session.historyUntil(reasonOf(this.#stopped.signal));
+    this.history = session.historyUntil(reasonOf(this.#limitReached.signal));
+  }
+
+  /** The process that runs, or the last one. */
+  get #launch(): TerminalLaunch {
+    return this.#launches.at(-1)!;
   }
 
   get tui(): TuiTest {
+    this.#checkRunning();
     return this.#launch.tui;
   }
 
@@ -253,7 +338,7 @@ class AgentTerminal implements Terminal {
     await this.#untilReady(limitOf(options));
   }
 
-  async send(message: string, options?: WaitOptions): Promise<void> {
+  async send(message: string, options: SendOptions = {}): Promise<void> {
     checkPrompt(message);
     // The agents remove the whitespace around a message, and Claude Code replaces tabs.
     const prompt = message.trim();
@@ -263,25 +348,170 @@ class AgentTerminal implements Terminal {
     if (lettersOf(prompt) === "") {
       throw new SetupError('"prompt" must contain a letter or a digit, to be found on the screen.');
     }
+    // A copy, because the caller can change its lists while this call waits.
+    const history = copyHistory(options.history);
     const limit = limitOf(options);
-    if (this.#isSending) throw new Error("The terminal takes one prompt at a time.");
-    this.#session.server.checkNextTurn();
-    this.#isSending = true;
+    await this.#alone(limit, async () => {
+      this.#session.server.checkNextTurn();
+      await this.#submit(prompt, history, limit);
+    });
+  }
+
+  async stop(options?: WaitOptions): Promise<void> {
+    const limit = limitOf(options);
+    await this.#alone(limit, async () => {
+      this.#checkOpen();
+      if (this.#turn === 0) {
+        throw new Error("The agent can stop only after a turn, because it has no conversation before.");
+      }
+      if (this.#prompt === undefined) {
+        throw new Error(
+          "The agent can stop only after a turn of its own, because no request showed yet that it " +
+            "continues the conversation.",
+        );
+      }
+      await this.#untilTurnEnds(limit);
+      const leftovers = await this.#changeProcess("end", limit, async () => {
+        const launch = this.#launch;
+        // The children of the agent have no parent after its end, and it can end while the driver tells the size.
+        await launch.owned.track();
+        this.#size = (await launch.readSize()) ?? this.#size;
+        await launch.owned.track();
+        await launch.readLast();
+        // An end before the first key is a crash, as in #endProcess().
+        const { exit } = launch.last;
+        if (exit && exit.code !== 0) return [];
+        const end = Math.min(limit.end, this.#deadline);
+        const hasEnded = await launch.quit(this.#profile.quitKeys, end);
+        // Without a key, the agent was not asked to quit, and its end has another reason.
+        if (!hasEnded) this.#canEndLate ||= launch.isAsked;
+        const isCrash = !launch.isAsked && launch.last.exit?.code !== 0;
+        if (!hasEnded || isCrash) return [];
+        this.#isStopped = true;
+        return this.#release(launch);
+      });
+      if (leftovers.length > 0) throw this.#failure(`The agent ended. ${leftovers.join(" ")}`);
+      if (!this.#isStopped) this.#checkOpen();
+      if (this.#timedOut || performance.now() >= this.#deadline) throw this.#tooLate("end");
+      const { exit } = this.#launch.last;
+      if (!this.#isStopped && exit) throw this.#ending("be asked to end", exit);
+      if (!this.#isStopped) throw this.#failure("The agent did not end itself.");
+    });
+  }
+
+  async resume(options?: WaitOptions): Promise<void> {
+    const limit = limitOf(options);
+    await this.#alone(limit, async () => {
+      if (!this.#isStopped) {
+        this.#checkOpen();
+        throw new Error("The agent still runs. Call stop() before resume().");
+      }
+      // Without another turn, no request would show which conversation the new process has.
+      this.#session.server.checkNextTurn();
+      const id = this.#session.server.conversationId();
+      if (id === undefined) {
+        throw new Error("The agent did not send an ID of its conversation, so it cannot resume it.");
+      }
+      // Any client can send an ID, and one like "--last" would be an option of the agent.
+      if (!/^\w[\w-]*$/.test(id)) {
+        throw new Error(
+          `The agent sent the ID ${JSON.stringify(id)}, which cannot name a conversation.`,
+        );
+      }
+      const leftovers = await this.#changeProcess("start", limit, async () => {
+        // What the last process left behind must not work next to the new one.
+        const left = this.#unclean ? await this.#release(this.#unclean) : [];
+        if (left.length > 0) return left;
+        const args = this.#profile.resumeArgs(id, this.#args);
+        this.#launches.push(await this.#start(args, this.#size));
+        this.#isStopped = false;
+        this.#canEndLate = false;
+        // The new process draws the earlier turns again, so everything on its screen is new output.
+        this.#prompt = undefined;
+        return [];
+      });
+      if (leftovers.length > 0) {
+        throw this.#failure(`The agent cannot start again. ${leftovers.join(" ")}`);
+      }
+      await this.#untilReady(limit);
+    });
+  }
+
+  /** Runs an operation that must not overlap with another one. */
+  async #alone(limit: Limit, operation: () => Promise<void>): Promise<void> {
+    if (this.#isBusy) {
+      throw new Error("The terminal does only one of send(), stop() and resume() at a time.");
+    }
+    this.#isBusy = true;
     try {
-      await this.#submit(prompt, limit);
+      await this.#afterChange(limit);
+      await this.#noteLateEnd(limit);
+      await operation();
     } finally {
-      this.#isSending = false;
+      this.#isBusy = false;
     }
   }
 
-  async #submit(prompt: string, limit: Limit): Promise<void> {
-    const { server } = this.#session;
-    // While the agent works, it would add the prompt to the current turn.
+  /** Waits for the rest of a stop() or resume() that ran out of time. Its error went to its own caller. */
+  async #afterChange(limit: Limit): Promise<void> {
+    const rest = this.#change?.catch(() => undefined);
+    if (rest) await this.#inTime(rest, "complete the call before", limit);
+  }
+
+  /** Completes a stop() that failed, when the agent ended after all. */
+  async #noteLateEnd(limit: Limit): Promise<void> {
+    const launch = this.#launch;
+    if (this.#ended || this.#isStopped || !this.#canEndLate) return;
+    if (!(await this.#read("end", limit)).exit) return;
+    await this.#changeProcess("end", limit, () => {
+      this.#isStopped = true;
+      launch.keepScreen();
+      return this.#release(launch);
+    });
+  }
+
+  /**
+   * Ends or starts a process. Returns what could not be cleaned up. At the limit, only the call ends. The end of
+   * the session waits for the change, so that no process stays behind.
+   */
+  async #changeProcess(what: string, limit: Limit, change: () => Promise<string[]>): Promise<string[]> {
+    if (this.#ended) throw new Error("The terminal session has already ended.");
+    if (this.#timedOut) throw this.#tooLate(what);
+    return this.#inTime(this.#remember(change()), what, limit);
+  }
+
+  /** Lets the next call and the end of the session wait for a change. */
+  #remember<T>(change: Promise<T>): Promise<T> {
+    const changed = change.finally(() => {
+      this.#change = undefined;
+    });
+    this.#change = changed;
+    return changed;
+  }
+
+  /** Cleans up after a process. Explains what is left, and remembers the process then. */
+  async #release(launch: TerminalLaunch): Promise<string[]> {
+    const leftovers = await launch.release();
+    this.#unclean = leftovers.length > 0 ? launch : undefined;
+    return leftovers;
+  }
+
+  /** Waits until the agent received the reply of its turn and is idle. */
+  async #untilTurnEnds(limit: Limit): Promise<void> {
     if (this.#turn > 0) {
-      await this.#until(`finish turn ${this.#turn}`, () => server.isTurnComplete(), limit);
+      const isComplete = () => this.#session.server.isTurnComplete();
+      await this.#until(`finish turn ${this.#turn}`, isComplete, limit);
     }
     await this.#untilReady(limit);
-    server.expectPrompt(prompt);
+  }
+
+  async #submit(prompt: string, history: SendOptions["history"], limit: Limit): Promise<void> {
+    const { server } = this.#session;
+    // While the agent works, it would add the prompt to the current turn.
+    await this.#untilTurnEnds(limit);
+    server.expectPrompt(prompt, { history });
+    // The agent ignored the quit keys, so its end would now have another reason.
+    this.#canEndLate = false;
     this.#prompt = prompt;
     this.#turn += 1;
     // Enter clears the input area. That can uncover the prompt of an earlier turn that the pasted text had
@@ -347,9 +577,11 @@ class AgentTerminal implements Terminal {
   async resize(cols: number, rows: number): Promise<void> {
     checkSize(cols, rows);
     await this.#input(() => this.tui.resize(cols, rows), limitOf());
+    this.#size = { cols, rows };
   }
 
   async screen(): Promise<string> {
+    this.#checkRunning();
     return (await this.#inTime(this.#launch.read(), "read its input", limitOf())).text;
   }
 
@@ -379,45 +611,98 @@ class AgentTerminal implements Terminal {
     // The agent still runs for a moment, and no held response may reach it now.
     this.#session.server.interrupt("The session ended.");
     clearTimeout(this.#timer);
+    // An error belongs to the caller of stop() or resume().
+    await this.#change?.catch(() => undefined);
     const issues: Issue[] = [];
-    const launch = this.#launch;
-    if (!this.#timedOut) await launch.owned.track();
-    const isBlocked = !(await launch.readLast());
-    let { exit } = launch.last;
     if (this.#timedOut) {
       const message = `The session did not end within ${this.#timeoutMs} ms, so the agent was stopped.`;
       issues.push({ code: "timeout", message });
-    } else if (exit && exit.code !== 0) {
-      const message = `The agent ended before the session, with ${describeExit(exit)}.`;
-      issues.push({ code: "exit", message });
     }
-    if (isBlocked) launch.owned.kill();
-    else if (!this.#timedOut) exit ??= await launch.quit(this.#profile.quitKeys);
-    await launch.tui.closeQuiet();
-    issues.push(...(await launch.owned.release()).map(cleanupIssue));
-    try {
-      if (launch.recording === undefined) throw new Error("The terminal was not recorded.");
-      await copyFile(launch.recording, this.artifacts.recording);
-    } catch (error) {
-      const message = `Could not save the recording: ${(error as Error).message}`;
-      issues.push({ code: "artifacts", message });
+    if (!this.#isStopped) issues.push(...(await this.#endProcess()));
+    else if (this.#unclean) issues.push(...(await this.#release(this.#unclean)).map(cleanupIssue));
+    const files: Record<string, string> = {};
+    const processes: TerminalProcess[] = [];
+    for (const [index, { pid, last, recording: source }] of this.#launches.entries()) {
+      const { screen, recording } = this.#pathsOf(index);
+      processes.push({ pid, exitCode: last.exit?.code ?? null, screen, recording });
+      files[screen] = `${last.text}\n`;
+      try {
+        if (source === undefined) throw new Error("The terminal was not recorded.");
+        await copyFile(source, recording);
+      } catch (error) {
+        const message = `Could not save the recording: ${(error as Error).message}`;
+        issues.push({ code: "artifacts", message });
+      }
     }
-    const summary = { exitCode: exit?.code ?? null, timedOut: this.#timedOut };
-    const files = { [this.artifacts.screen]: `${launch.last.text}\n` };
+    const { exitCode } = processes.at(-1)!;
+    const summary = { exitCode, timedOut: this.#timedOut, processes };
     const result = await this.#session.conclude({ issues, files, summary });
     return { ...result, ...summary, version: this.version, artifacts: this.artifacts };
   }
 
-  async #stopInTime(): Promise<void> {
+  /** Ends the process that still runs, with everything that it started. */
+  async #endProcess(): Promise<Issue[]> {
     const launch = this.#launch;
-    this.#isExpired = true;
-    await launch.readLast();
-    if (!this.#ended) await launch.owned.track();
+    const issues: Issue[] = [];
+    await launch.owned.track();
+    const isBlocked = !(await launch.readLast());
+    // stop() can have asked the agent to quit, and it did so only now.
+    let isAsked = this.#canEndLate;
+    if (launch.last.exit) {
+      if (isAsked) launch.keepScreen();
+    } else {
+      const canQuit = !isBlocked && !this.#timedOut;
+      const hasEnded = canQuit && (await launch.quit(this.#profile.quitKeys));
+      isAsked ||= canQuit && launch.isAsked;
+      if (!hasEnded) {
+        const isRunning = await launch.prepareKill();
+        if (canQuit || (isAsked && launch.last.exit)) launch.keepScreen();
+        // The end by the signal is no crash.
+        launch.freeze();
+        launch.owned.kill(isRunning);
+      }
+    }
+    const { exit } = launch.last;
+    if (!this.#timedOut && !isAsked && exit && exit.code !== 0) {
+      const message = `The agent ended before the session, with ${describeExit(exit)}.`;
+      issues.push({ code: "exit", message });
+    }
+    issues.push(...(await launch.release()).map(cleanupIssue));
+    return issues;
+  }
+
+  /** The files of a process. The last one has the paths of a session without a restart. */
+  #pathsOf(index: number): Pick<TerminalProcess, "screen" | "recording"> {
+    const { dir, screen, recording } = this.artifacts;
+    if (index === this.#launches.length - 1) return { screen, recording };
+    return {
+      screen: join(dir, `screen-${index + 1}.txt`),
+      recording: join(dir, `terminal-${index + 1}.cast`),
+    };
+  }
+
+  async #stopInTime(): Promise<void> {
+    // Every wait ends now, also when the driver does not answer. The cleanup goes on.
+    this.#reachLimit();
+    await this.#change?.catch(() => undefined);
+    // Between two processes, only the rest of the last one can still run.
+    if (this.#unclean && !this.#ended) {
+      await this.#remember(this.#release(this.#unclean)).catch(() => undefined);
+    }
+    const launch = this.#isStopped ? undefined : this.#launch;
+    await launch?.readLast();
+    const isRunning = !this.#ended && (await launch?.prepareKill());
     if (this.#ended) return;
+    launch?.freeze();
+    launch?.owned.kill(isRunning === true);
+  }
+
+  #reachLimit(): void {
     this.#timedOut = true;
-    launch.freeze();
-    launch.owned.kill();
-    this.#stopped.abort(new Error(`The session reached its limit of ${this.#timeoutMs} ms.`));
+    const reason = `The session reached its limit of ${this.#timeoutMs} ms.`;
+    // First, because close() can follow the end of a wait at once, and has another reason.
+    this.#session.server.interrupt(reason);
+    this.#limitReached.abort(new Error(reason));
   }
 
   async #answer(key: string, options?: WaitOptions): Promise<void> {
@@ -532,36 +817,50 @@ class AgentTerminal implements Terminal {
     check: (screen: Screen) => T | undefined | Promise<T | undefined>,
     limit: Limit,
   ): Promise<T> {
+    // A resume() that ran out of time can still start the process that this wait is about.
+    await this.#afterChange(limit);
     for (;;) {
       this.#checkOpen();
-      const screen = await this.#inTime(this.#launch.read(), what, limit);
+      const screen = await this.#read(what, limit);
       if (this.#timedOut) throw this.#tooLate(what);
       const found = await check(screen);
       this.#checkTime(what, limit);
       // Before a match, because the agent can look ready again after the error of the model.
       // After the time limit, it is only a consequence. The wait takes no match then and reports the limit soon.
-      const failure = this.#isExpired ? undefined : this.#session.server.checkpointFailure();
+      const failure = this.#timedOut ? undefined : this.#session.server.checkpointFailure();
       if (failure) {
         throw screen.exit
           ? this.#ending(what, screen.exit)
           : this.#failure(`The agent cannot ${what}, because ${failure.message}.`);
       }
       const isFound = found !== undefined && found !== false;
-      if (isFound && !this.#isExpired) return found;
+      if (isFound && !this.#timedOut) return found;
       if (screen.exit) throw this.#ending(what, screen.exit);
       await delay(POLL_MS);
     }
   }
 
+  async #read(what: string, limit: Limit): Promise<Screen> {
+    try {
+      return await this.#inTime(this.#launch.read(), what, limit);
+    } catch (error) {
+      // stop() or close() can have closed the terminal during the wait.
+      this.#checkOpen();
+      throw error;
+    }
+  }
+
   /** Stops waiting for a driver that does not answer, and does not accept an answer after the limit. */
   async #inTime<T>(answer: Promise<T>, what: string, limit: Limit): Promise<T> {
-    const { signal } = this.#stopped;
+    const { signal } = this.#limitReached;
     let release = () => {};
     const failed = new Promise<never>((_, reject) => {
       const time = Math.max(limit.end - performance.now(), 0);
       const timer = setTimeout(() => reject(this.#late(what, limit)), time);
       const stop = () => reject(this.#tooLate(what));
       signal.addEventListener("abort", stop);
+      // The event does not come again for a wait that starts after the limit.
+      if (signal.aborted) stop();
       release = () => {
         clearTimeout(timer);
         signal.removeEventListener("abort", stop);
@@ -579,11 +878,16 @@ class AgentTerminal implements Terminal {
 
   #checkOpen(): void {
     if (this.#ended) throw new Error("The terminal session has already ended.");
+    this.#checkRunning();
+  }
+
+  #checkRunning(): void {
+    if (this.#isStopped) throw new Error("The agent is stopped. Call resume() to start it again.");
   }
 
   #late(what: string, { timeoutMs }: Limit): ScreenError {
     const { exit } = this.#launch.last;
-    if (exit) return this.#ending(what, exit);
+    if (exit && !this.#isStopped) return this.#ending(what, exit);
     return this.#failure(`The agent did not ${what} within ${timeoutMs} ms.`);
   }
 

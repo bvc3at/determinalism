@@ -2,10 +2,12 @@ export type { Agent } from "./agent.ts";
 export { claude, codex } from "./agent.ts";
 export type { BackgroundRule } from "./agents/profile.ts";
 export type { Artifacts, SessionArtifacts } from "./artifacts.ts";
+export type { HistoryExpectation } from "./conversation.ts";
 export { SetupError } from "./errors.ts";
 export type {
   AgentLaunch,
   AgentSession,
+  ExpectPromptOptions,
   ExternalArtifacts,
   ExternalResult,
   Session,

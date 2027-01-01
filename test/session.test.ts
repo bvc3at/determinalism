@@ -304,6 +304,79 @@ describe("sessions for an external owner", { concurrency: 4, timeout: 60_000 }, 
     );
   });
 
+  test("an owner names the conversation of the next message by its history", async (t) => {
+    const say = (text: string) => turn(reply(text));
+    const session = track(
+      t,
+      await codex.openModel({
+        model: conversation(say("ROOT-A"), say("ROOT-B"), say("OK"), say("OK")),
+        prompt: "Start",
+      }),
+    );
+    const ask = async (thread_id: string, ...messages: string[]) => {
+      // Every second message is one of the model.
+      const input = messages.map((content, index) => ({
+        role: index % 2 === 0 ? "user" : "assistant",
+        content,
+      }));
+      const response = await fetch(`${session.modelUrl}/v1/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${session.apiKey}` },
+        body: JSON.stringify({ ...codexRequests[0], input, client_metadata: { thread_id } }),
+      });
+      return { status: response.status, text: await response.text() };
+    };
+
+    assert.match((await ask("a", "Start")).text, /ROOT-A/);
+    session.expectPrompt("Start", { history: { excludes: ["ROOT-A"] } });
+    assert.match((await ask("b", "Start")).text, /ROOT-B/);
+    // Without a history, the conversation of the turn before must go on.
+    session.expectPrompt("Continue");
+    assert.equal((await ask("a", "Start", "ROOT-A", "Continue")).status, 400);
+    assert.match((await ask("b", "Start", "ROOT-B", "Continue")).text, /OK/);
+    const invalid = { history: { includes: "ROOT-A" } } as unknown as {
+      history: { includes: string[] };
+    };
+    assert.throws(() => session.expectPrompt("Continue", invalid), SetupError);
+    const expected = { includes: ["ROOT-A"], excludes: ["ROOT-B"] };
+    let reads = 0;
+    session.expectPrompt("Continue", {
+      get history() {
+        reads += 1;
+        // Another read could give another list, or let the message go to any conversation.
+        if (reads > 1) throw new Error("The session reads the history more than once.");
+        return expected;
+      },
+    });
+    assert.equal(reads, 1);
+    // Too late, because the session has its own copy.
+    expected.includes.pop();
+    expected.excludes[0] = "ROOT-A";
+    assert.equal((await ask("b", "Start", "ROOT-B", "Continue", "OK", "Continue")).status, 400);
+    assert.match((await ask("a", "Start", "ROOT-A", "Continue")).text, /OK/);
+
+    const { artifacts, issues, journal } = await session.close();
+    assert.deepEqual(
+      issues.map(({ code, turn }) => [code, turn]),
+      [
+        ["unexpected-request", 3],
+        ["unexpected-request", 4],
+      ],
+    );
+    assert.match(issues[0]!.message, /does not continue the conversation/);
+    assert.match(issues[1]!.message, /do not include "ROOT-A" and include "ROOT-B"/);
+    const ids = ["a", "b", "a", "b", "b", "a"];
+    assert.deepEqual(
+      journal.map(({ conversationId }) => conversationId),
+      ids,
+    );
+    const events = readFileSync(artifacts.events, "utf8").trim().split("\n");
+    assert.deepEqual(
+      events.map((line) => JSON.parse(line).conversationId),
+      ids,
+    );
+  });
+
   const held = scenario([shell("printf PROOF", { id: "call_a" }), checkpoint("ran"), reply("DONE")]);
 
   test("the owner's agent waits at a checkpoint, and the history is open until the end", async (t) => {

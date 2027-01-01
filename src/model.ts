@@ -11,6 +11,7 @@ import {
   type MismatchCode,
   type PlannedStep,
   type Position,
+  type PromptOptions,
   type Refusal,
 } from "./conversation.ts";
 import type { Model, Step } from "./scenario.ts";
@@ -42,6 +43,11 @@ export interface JournalRecord {
   outcome: Outcome;
   /** Tool results that this request added to the conversation. */
   toolResults: ToolResult[];
+  /**
+   * The agent's own ID of the conversation that sent the request. The agent needs it to resume the
+   * conversation. Only for a model with turns, and only when the client sends an ID.
+   */
+  conversationId?: string;
   /** Request body as sent. Undefined for requests outside the model endpoint. */
   body?: unknown;
   /**
@@ -99,7 +105,9 @@ export interface ModelServer {
   /** Native tools that the scenario calls. */
   tools: string[];
   /** Sets the user message that the first request of the next turn must contain. */
-  expectPrompt(prompt: string): void;
+  expectPrompt(prompt: string, options?: PromptOptions): void;
+  /** The agent's own ID of the conversation that has the last step. */
+  conversationId(): string | undefined;
   /** Throws when the model has no turn for another prompt. */
   checkNextTurn(): void;
   /** Tells whether the agent received the whole reply of every turn that has a prompt. */
@@ -360,7 +368,8 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     tools: conversation.tools,
-    expectPrompt: (prompt) => conversation.expectPrompt(prompt),
+    expectPrompt: (prompt, promptOptions) => conversation.expectPrompt(prompt, promptOptions),
+    conversationId: () => conversation.nativeId,
     checkNextTurn: () => conversation.checkNextTurn(),
     isTurnComplete: () => conversation.isTurnComplete,
     checkpointFailure: () => failure,
@@ -455,9 +464,10 @@ function verifyJournal(
   const issues: Issue[] = [];
   const journal = [...exchanges].map(([id, exchange], index): JournalRecord => {
     const { decision } = exchange;
-    const record = { ...(exchange.record ?? toRecord(exchange, answered.get(id), profile)) };
+    const record =
+      exchange.record ?? toRecord(exchange, answered.get(id), profile, conversation.hasTurns);
     const refusal = decision ? "refusal" in decision && decision.refusal : refusalOf(record, profile);
-    if (!refusal) return record;
+    if (!refusal) return { ...record };
     const request = index + 1;
     const { code, message, turn, step } = refusal;
     const details = "detail" in refusal ? ` ${refusal.detail}` : "";
@@ -470,7 +480,7 @@ function verifyJournal(
     };
     issues.push(issue);
     // Without turns, the records keep their form.
-    return conversation.hasTurns ? { ...record, issue } : record;
+    return { ...record, ...(conversation.hasTurns && { issue }) };
   });
   for (const { position, action } of conversation.missing) {
     const message = `${capitalize(describePosition(position))} (${action}) was never served.`;
@@ -484,10 +494,13 @@ function toRecord(
   { sent, decision }: Exchange,
   entry: JournalEntry | undefined,
   profile: AgentProfile,
+  hasTurns: boolean,
 ): JournalRecord {
   const body = entry ? entry.requestBody : sent?.body;
   const refusal = decision && "refusal" in decision ? decision.refusal : undefined;
   const wasInterrupted = refusal !== undefined && "isInterrupted" in refusal && refusal.isInterrupted;
+  const request = profile.parseRequest(body);
+  const conversationId = hasTurns ? request?.conversationId : undefined;
   return {
     method: entry?.method ?? "POST",
     // The URL can have a credential, which AIMock masks only in its journal. Its path is the endpoint.
@@ -495,7 +508,8 @@ function toRecord(
     // Nobody received the response to a request whose checkpoint was interrupted.
     status: wasInterrupted ? 0 : (entry?.response.status ?? 0),
     outcome: decision?.outcome ?? { kind: "rejected" },
-    toolResults: profile.parseRequest(body)?.toolResults ?? [],
+    toolResults: request?.toolResults ?? [],
+    ...(conversationId !== undefined && { conversationId }),
     body,
   };
 }

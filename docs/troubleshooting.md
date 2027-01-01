@@ -12,7 +12,8 @@ To keep the files of a test in a known place, set `artifactsDir` to a new direct
 
 ## Setup errors
 
-A `SetupError` means the main run did not start. The CLI may have run with `--version`.
+A `SetupError` means the main run did not start. The CLI may have run with `--version`. After `resume()` in a terminal,
+it means that the new process of the agent did not start.
 
 | Message | Cause |
 | --- | --- |
@@ -20,6 +21,7 @@ A `SetupError` means the main run did not start. The CLI may have run with `--ve
 | `"… --version" failed` | The executable exists but does not work. Run the same command in a terminal |
 | `has no native tool for` | The agent has no such tool. Codex supports `shell` and `tool` steps. See [Steps](scenarios.md#steps) |
 | `"env" cannot replace` | The variable isolates the run. See [Environment](isolation.md#environment) |
+| `Cannot start the terminal` | The terminal driver failed, or reported no process in time. `resume()` can be called again |
 | `The artifact directory … is not empty` | Every run needs its own directory |
 
 ## Issue codes
@@ -32,7 +34,12 @@ searches earlier messages.
 
 In a conversation, messages name the turn and the step, such as `turn 2, step 1`. The message
 `it does not continue the conversation` lists what the model said earlier according to the request, and what it
-really said. The agent then lost, changed or shortened its history, or it is another conversation.
+really said. The agent then lost, changed or shortened its history, or it is another conversation. With the message
+`its earlier replies do not include`, the request came from a conversation without the
+[expected history](external.md#several-conversations). A text `which must not be there` is one from `excludes` that an
+earlier reply has. With `it has the same history, but it belongs to the conversation`, all replies are right, but the
+request has another ID or none, for example because it comes from a copy. `conversationId` in the journal tells which
+conversation it was.
 
 | Code | Meaning | What to check |
 | --- | --- | --- |
@@ -49,7 +56,7 @@ really said. The agent then lost, changed or shortened its history, or it is ano
 | `exit` | The agent exited with an error or was stopped by a signal | `stderr.log` |
 | `final-message` | The agent reported another text than the last `reply` | Hooks or `args` that change the output |
 | `artifacts` | A file could not be saved | Free disk space and permissions of the artifact directory |
-| `cleanup` | A process or the sandbox could not be removed, or not checked | The process IDs in the message. In an [external session](external.md#who-checks-and-stops-what), whether your program waits for the agent to exit |
+| `cleanup` | A process or the sandbox could not be removed, or not checked | The process IDs in the message. A process that works in the sandbox can be [a program of your test](isolation.md#known-limits). In an [external session](external.md#who-checks-and-stops-what), whether your program waits for the agent to exit |
 
 ## Codex on Linux
 

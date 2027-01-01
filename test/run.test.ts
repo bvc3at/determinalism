@@ -97,7 +97,7 @@ describe("headless runs", { concurrency: 4 }, () => {
     assert.equal(environment.NO_PROXY, "127.0.0.1,localhost");
     assert.equal(environment.no_proxy, "127.0.0.1,localhost");
     const allowed =
-      /^(PATH|HOME|TMPDIR|TMUX_TMPDIR|XDG_\w+|SHELL|LANG|TZ|NO_COLOR|GIT_CONFIG_\w+|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|CODEX_HOME|DETERMINALISM_API_KEY|SCRIPTED_AGENT|__CF_USER_TEXT_ENCODING)$/;
+      /^(PATH|HOME|TMPDIR|TMUX_TMPDIR|XDG_\w+|SHELL|LANG|TZ|NO_COLOR|GIT_CONFIG_\w+|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy|CODEX_HOME|DETERMINALISM_(API_KEY|LAUNCH_ID)|SCRIPTED_AGENT|__CF_USER_TEXT_ENCODING)$/;
     assert.deepEqual(
       Object.keys(environment).filter((name) => !allowed.test(name)),
       [],
@@ -272,11 +272,24 @@ describe("headless runs", { concurrency: 4 }, () => {
     assert.equal(error.result.signal, "SIGKILL");
   });
 
-  test("a process left behind by a successful run is stopped", async (t) => {
-    const result = cleanUp(t, await codex.run(options("leaves-process")));
+  test("a process left behind by a successful run is stopped, or reported without a proof", async (t) => {
+    // Only Linux shows the environment, which proves where a process without a parent comes from.
+    const isLinux = process.platform === "linux";
+    const result = isLinux
+      ? cleanUp(t, await codex.run(options("leaves-process")))
+      : (await runFailing(t, "leaves-process")).result;
     const [pid] = JSON.parse(readFileSync(join(result.artifacts.workspace, "pids.json"), "utf8"));
     assert.equal(typeof pid, "number");
-    assert.equal(isAlive(pid), false);
+    // One that is only reported ends by itself.
+    assert.equal(isAlive(pid), !isLinux);
+    assert.deepEqual(
+      result.issues.map(({ code }) => code),
+      isLinux ? [] : ["cleanup"],
+    );
+    const isReported = result.issues.some(({ message }) =>
+      message.includes(`the processes ${pid} work in`),
+    );
+    assert.equal(isReported, !isLinux);
   });
 
   test("parallel runs of one scenario do not share state", async (t) => {

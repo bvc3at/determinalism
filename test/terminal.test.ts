@@ -24,6 +24,7 @@ import {
 import {
   openTerminal,
   ScreenError,
+  type SendOptions,
   type Terminal,
   TerminalError,
   type TerminalOptions,
@@ -441,7 +442,7 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
     const sent = await Promise.allSettled([terminal.send("Go"), terminal.send("Go on")]);
     const rejected = sent.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason] : []));
     assert.equal(rejected.length, 1);
-    assert.match(String(rejected[0]), /takes one prompt/);
+    assert.match(String(rejected[0]), /only one of send\(\), stop\(\) and resume\(\) at a time/);
     await terminal.expect("ALL-DONE");
     await terminal.finish();
   });
@@ -786,8 +787,9 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
     await terminal.send("Go").catch((error) => assert.ok(error instanceof ScreenError, String(error)));
     while (!(await terminal.screen()).includes("model error 400")) await delay(25);
     assert.equal(terminal.journal().at(-1)?.outcome.kind, "rejected");
-    for (const wait of [terminal.ready(), terminal.expect("model error 400")]) {
-      assert.equal((await screenError(wait)).cause, cause);
+    // One after the other, because nobody would handle the error of the second one during the first.
+    for (const wait of [() => terminal.ready(), () => terminal.expect("model error 400")]) {
+      assert.equal((await screenError(wait())).cause, cause);
     }
   });
 
@@ -867,6 +869,19 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
     assert.deepEqual([journal.at(-1)?.status, journal.at(-1)?.outcome.kind], [0, "rejected"]);
   });
 
+  test("close() directly after the time limit does not change why a checkpoint ended", async (t) => {
+    const checkpoints = { ran: () => new Promise<void>(() => {}) };
+    const terminal = await open(t, "correct", { model: held, checkpoints, timeoutMs: 4_000 });
+    await terminal.send("Go");
+    await terminal.expect("esc to interrupt");
+    // The wait ends in the same moment as the time, and not with the next answer of the driver.
+    terminal.tui.state = () => new Promise(() => {});
+    await screenError(terminal.expect("ALL-DONE"));
+    const { issues } = await terminal.close();
+    assert.deepEqual(codes(issues), ["timeout", "checkpoint", "missing-step"]);
+    assert.match(issues[1]!.message, /The session reached its limit of 4000 ms\.$/);
+  });
+
   test("no wait succeeds between the time limit and the end of the agent", async (t) => {
     const checkpoints = { ran: () => new Promise<void>(() => {}) };
     const terminal = await open(t, "correct", { model: held, checkpoints, timeoutMs: 4_000 });
@@ -921,6 +936,283 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
     assert.match(error.message, /^The agent did not finish turn 1 within 1000 ms\./);
     const { issues } = await terminal.close();
     assert.deepEqual(codes(issues), ["missing-step", "missing-step", "missing-step"]);
+  });
+
+  /** Every process of the scripted agent in a workspace, in order. */
+  const startsIn = (workspace: string): { pid: number; args: string[] }[] =>
+    readFileSync(join(workspace, "processes.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+  /** Plays one turn that looks like every other one. */
+  const play = async (terminal: Terminal) => {
+    await terminal.send("Go");
+    await terminal.expect("ALL-DONE");
+  };
+
+  test("a restart continues the conversation in a new process", async (t) => {
+    const args = ["--one", "two  words"];
+    const terminal = await open(t, "correct", { model: conversation(model, model, model), args });
+    await terminal.resize(100, 30);
+    await play(terminal);
+    const [first] = startsIn(terminal.workspace);
+    const { tui } = terminal;
+    await terminal.stop();
+    await assertGone(first!.pid);
+
+    // The session goes on without a process.
+    assert.deepEqual(served(terminal), ["1.1", "1.2"]);
+    assert.deepEqual(await terminal.history.snapshot(), []);
+    const isStopped = /^Error: The agent is stopped\. Call resume\(\) to start it again\.$/;
+    const uses = [
+      () => terminal.ready(),
+      () => terminal.send("Go"),
+      () => terminal.expect("ALL-DONE"),
+      () => terminal.approve(),
+      () => terminal.resize(80, 24),
+      () => terminal.screen(),
+      () => terminal.stop(),
+      async () => terminal.tui,
+    ];
+    for (const use of uses) await assert.rejects(use(), isStopped);
+
+    await terminal.resume();
+    assert.notEqual(terminal.tui, tui);
+    assert.deepEqual(await terminal.tui.getSize(), { cols: 100, rows: 30 });
+    // Until the next prompt, the whole screen counts, with the turns that the new process draws again.
+    await terminal.expect("An earlier session ended");
+    for (const turn of [2, 3]) {
+      await play(terminal);
+      assert.equal(served(terminal).length, turn * 2);
+    }
+
+    const { artifacts, journal, processes, exitCode, issues } = await terminal.finish();
+    assert.deepEqual([issues, exitCode], [[], 0]);
+    const steps = journal.filter(({ outcome }) => outcome.kind === "step");
+    const ids = [...new Set(steps.map(({ conversationId }) => conversationId))];
+    assert.equal(ids.length, 1);
+    const starts = startsIn(artifacts.workspace);
+    assert.deepEqual(
+      starts.map((start) => start.args),
+      [args, ["resume", ids[0], ...args]],
+    );
+    const file = (name: string) => join(artifacts.dir, name);
+    assert.deepEqual(processes, [
+      {
+        pid: starts[0]!.pid,
+        exitCode: 0,
+        screen: file("screen-1.txt"),
+        recording: file("terminal-1.cast"),
+      },
+      { pid: starts[1]!.pid, exitCode: 0, screen: artifacts.screen, recording: artifacts.recording },
+    ]);
+    assert.notEqual(starts[0]!.pid, starts[1]!.pid);
+    const replies = processes.map(
+      ({ screen }) => readFileSync(screen, "utf8").split("• ALL-DONE").length,
+    );
+    assert.deepEqual(replies, [2, 4]);
+    for (const { pid, recording } of processes) {
+      const cast = readFileSync(recording, "utf8");
+      assert.match(cast, /• ALL-DONE/);
+      const markers = [...cast.matchAll(/Process (\d+) starts/g)].map(([, marker]) => Number(marker));
+      assert.deepEqual(markers, [pid]);
+    }
+    assert.deepEqual(JSON.parse(readFileSync(artifacts.report, "utf8")).processes, processes);
+  });
+
+  const wrong: [string, SendOptions, RegExp][] = [
+    [
+      "resumes-fresh",
+      {},
+      /Request 5 was rejected: it does not continue the conversation\. Earlier model outputs: none\./,
+    ],
+    [
+      "resumes-copy",
+      {},
+      /Request 5 was rejected: it has the same history, but it belongs to the conversation "[^"]+" instead of "/,
+    ],
+    // The copy has the expected replies too, but the option does not allow another conversation.
+    [
+      "resumes-copy",
+      { history: { includes: ["ALL-DONE"] } },
+      /Request 5 was rejected: it has the same history, but it belongs to the conversation "/,
+    ],
+  ];
+  for (const [mode, options, message] of wrong) {
+    const how = options.history ? "with" : "without";
+    test(`an agent in mode "${mode}" does not continue the conversation, ${how} a history`, async (t) => {
+      const terminal = await open(t, mode, { model: conversation(model, model) });
+      await play(terminal);
+      await terminal.stop();
+      await terminal.resume();
+      await terminal.send("Go", options);
+      await terminal.expect("model error 400");
+      const { issues } = await terminal.close();
+      assert.match(issues[0]!.message, message);
+      assert.deepEqual(codes(issues), ["unexpected-request", "missing-step", "missing-step"]);
+    });
+  }
+
+  test("an agent that does not find the conversation fails resume()", async (t) => {
+    const terminal = await open(t, "cannot-resume", { model: conversation(model, model) });
+    await play(terminal);
+    await terminal.stop();
+    const error = await screenError(terminal.resume());
+    assert.match(error.message, /^The agent ended with exit code 4 before it could accept a prompt\./);
+    assert.match(error.screen, /No conversation with the ID/);
+    const { exitCode, issues, processes } = await terminal.close();
+    assert.deepEqual(codes(issues), ["exit", "missing-step", "missing-step"]);
+    assert.equal(exitCode, 4);
+    assert.deepEqual(
+      processes.map((process) => process.exitCode),
+      [0, 4],
+    );
+  });
+
+  test("an agent without an ID for its conversation cannot be resumed", async (t) => {
+    const terminal = await open(t, "sends-no-id", { model: conversation(model, model) });
+    await play(terminal);
+    await terminal.stop();
+    await assert.rejects(terminal.resume(), /The agent did not send an ID of its conversation/);
+    const { issues, processes } = await terminal.close();
+    assert.deepEqual([codes(issues), processes.length], [["missing-step", "missing-step"], 1]);
+  });
+
+  test("stop() and resume() are possible only between two turns", async (t) => {
+    const terminal = await open(t, "finishes-late", { model: conversation(model, model) });
+    await assert.rejects(terminal.stop(), /can stop only after a turn/);
+    await assert.rejects(terminal.resume(), /The agent still runs\. Call stop\(\) before resume\(\)/);
+    const sent = terminal.send("Go");
+    await assert.rejects(terminal.stop(), /only one of send\(\), stop\(\) and resume\(\) at a time/);
+    await sent;
+    // The turn goes on, and stop() waits for its end.
+    await terminal.stop();
+    assert.deepEqual(served(terminal), ["1.1", "1.2"]);
+    const resumed = terminal.resume();
+    await assert.rejects(terminal.send("Go"), /only one of send\(\), stop\(\) and resume\(\) at a time/);
+    await resumed;
+    await play(terminal);
+    await terminal.finish();
+    await assert.rejects(terminal.stop(), /already ended/);
+    await assert.rejects(terminal.resume(), /already ended/);
+  });
+
+  test("a turn that does not end keeps the agent running", async (t) => {
+    const terminal = await open(t, "hangs", { model: conversation(model, model) });
+    await terminal.send("Go");
+    const error = await screenError(terminal.stop({ timeoutMs: 500 }));
+    assert.match(error.message, /^The agent did not finish turn 1 within 500 ms\./);
+    await terminal.expect("Running");
+    assert.equal((await terminal.close()).processes.length, 1);
+  });
+
+  test("an agent that does not quit fails stop(), and the session can still end it", async (t) => {
+    const terminal = await open(t, "ignores-quit", { model: conversation(model, model) });
+    await play(terminal);
+    const error = await screenError(terminal.stop());
+    assert.match(error.message, /^The agent did not end itself\./);
+    await assert.rejects(terminal.resume(), /still runs/);
+    await play(terminal);
+    const { exitCode, issues } = await terminal.finish();
+    assert.deepEqual([exitCode, issues], [null, []]);
+    await assertGone(saved(terminal, "pid.json"));
+  });
+
+  test("no process starts when the model has no turn for it", async (t) => {
+    const terminal = await open(t, "correct", { model: conversation(model) });
+    await play(terminal);
+    await terminal.stop();
+    await assert.rejects(terminal.resume(), /the model has no turn after turn 1/);
+    const { artifacts, issues, processes } = await terminal.finish();
+    assert.deepEqual([issues, processes.length], [[], 1]);
+    assert.equal(startsIn(artifacts.workspace).length, 1);
+  });
+
+  test("a stopped session can end without a restart", async (t) => {
+    const terminal = await open(t, "correct", { model: conversation(model) });
+    await play(terminal);
+    await terminal.stop();
+    const { artifacts, exitCode, processes, sandboxRoot } = await terminal.finish();
+    assert.equal(exitCode, 0);
+    assert.deepEqual(
+      processes.map(({ screen, recording }) => [screen, recording]),
+      [[artifacts.screen, artifacts.recording]],
+    );
+    assert.match(readFileSync(artifacts.screen, "utf8"), /• ALL-DONE/);
+    assert.equal(existsSync(sandboxRoot), false);
+    await assert.rejects(terminal.screen(), /stopped|ended/);
+  });
+
+  test("a command that left the sandbox does not survive stop()", async (t) => {
+    const terminal = await open(t, "detaches", { model: conversation(model, model) });
+    await terminal.ready();
+    const command = JSON.parse(readFileSync(join(terminal.workspace, "command.json"), "utf8"));
+    await play(terminal);
+    await terminal.stop();
+    await assertGone(command);
+    assert.deepEqual(codes((await terminal.close()).issues), ["missing-step", "missing-step"]);
+  });
+
+  test("the time limit goes on while the agent is stopped", async (t) => {
+    const terminal = await open(t, "correct", { model: conversation(model, model), timeoutMs: 5_000 });
+    await play(terminal);
+    await terminal.stop();
+    const pending = terminal.history.snapshot({ until: () => false });
+    await assert.rejects(pending, /^SnapshotError:.*The session reached its limit of 5000 ms\./);
+    const error = await screenError(terminal.resume());
+    assert.match(error.message, /^The session reached its limit of 5000 ms/);
+    const { issues, processes, timedOut } = await terminal.close();
+    assert.deepEqual(codes(issues), ["timeout", "missing-step", "missing-step"]);
+    assert.deepEqual([processes.length, processes[0]!.exitCode, timedOut], [1, 0, true]);
+  });
+
+  const moments = [0, 60, 200].flatMap((ms) => [["stop", ms] as const, ["resume", ms] as const]);
+  for (const [change, ms] of moments) {
+    test(`close() ${ms} ms after the start of ${change}() leaves no process behind`, async (t) => {
+      const terminal = await open(t, "correct", { model: conversation(model, model) });
+      await play(terminal);
+      if (change === "resume") await terminal.stop();
+      const changed = terminal[change]().catch((error: unknown) => error);
+      await delay(ms);
+      const { artifacts, issues, processes, sandboxRoot } = await terminal.close();
+      // The change was complete, or it says that the session ended. Nothing else may go wrong.
+      const error = await changed;
+      if (error !== undefined)
+        assert.match(String(error), /^Error: The terminal session has already ended/);
+      assert.deepEqual(codes(issues), ["missing-step", "missing-step"]);
+      assert.equal(processes.length, change === "stop" ? 1 : 2);
+      for (const { pid } of [...processes, ...startsIn(artifacts.workspace)]) await assertGone(pid);
+      assert.equal(existsSync(sandboxRoot), false);
+    });
+  }
+
+  test("send() checks the earlier replies of the conversation", async (t) => {
+    const say = (text: string) => turn(shell("printf PROOF"), reply(text));
+    const terminal = await open(t, "correct", {
+      model: conversation(say("ROOT"), say("ALL-DONE"), say("ALL-DONE")),
+    });
+    await terminal.send("Go");
+    await terminal.expect("ROOT");
+    await assert.rejects(terminal.send("Go", { history: {} }), {
+      name: "SetupError",
+      message: /"history" must have at least one text/,
+    });
+    await terminal.stop();
+    await terminal.resume();
+    await terminal.send("Go", { history: { includes: ["ROOT"], excludes: ["ALL-DONE"] } });
+    await terminal.expect("ALL-DONE");
+    // The prompt has the text, but no reply does.
+    const prompt = "Go on after OTHER";
+    const includes = ["ROOT", "OTHER"];
+    const sent = terminal.send(prompt, { history: { includes } });
+    // Too late, because send() has its own copy.
+    includes.pop();
+    await sent;
+    await terminal.expect("model error 400");
+    const { issues } = await terminal.close();
+    assert.match(issues[0]!.message, /its earlier replies do not include "OTHER"\. /);
+    assert.deepEqual(codes(issues), ["unexpected-request", "missing-step", "missing-step"]);
   });
 });
 

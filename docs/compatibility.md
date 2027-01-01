@@ -22,20 +22,30 @@ Windows is not supported.
 ## Limits of a run
 
 - `run()` and `determinalism with` have one prompt and one turn. A [conversation](scenarios.md#conversations)
-  needs a terminal session or an external session. All its turns run in one process. There is no resume.
+  needs a terminal session or an external session.
 - For an [external session](external.md), prepare the environment before starting the agent or its terminal
   server.
 - The new user message must contain the original prompt. A slash command can fail if the agent
   replaces the prompt with its expansion.
-- After the first turn, the agent must send every earlier tool call and reply of the model again, in the same
-  order. The model compares the call IDs and the reply texts, and it rejects a history that was shortened or
-  summarized.
+- In a conversation, the agent must send every earlier tool call and reply of the model again, in the same
+  order. The model compares the reply texts, and the ID, tool and input of each call. It rejects a history that was
+  shortened or summarized. The input counts from the request that returns the result of the call, so an agent
+  could use its own form of it.
 
 ### Terminal sessions
 
 Screen checks depend on how each CLI draws its interface. A layout change can cause a wait to time
 out even when the model exchange succeeds. On busy machines, give `ready()` more time or run fewer
 sessions in parallel. See [Driving the terminal](terminal.md#driving-the-terminal).
+
+### Restarts
+
+The tested versions of both agents continue a conversation by its ID, and send its whole history again.
+[`resume()`](terminal.md#restart-the-agent) starts `codex resume <id>` or `claude --resume <id>`, followed by your
+`args`. When the agent does not accept an argument there, `resume()` fails. For example, Codex refuses `--add-dir`.
+
+A restart is possible only between two turns. The library does not test how an agent recovers from a crash in the
+middle of a turn, and a conversation ends with its session.
 
 ### Checkpoints
 

@@ -9,11 +9,19 @@ export interface ToolResult {
   isRunning: boolean;
 }
 
-/** Something that the model said earlier: the ID of a tool call, or a text. */
-export type ModelOutput = { callId: string } | { text: string };
+/** A tool call as the agent repeats it in its history. */
+export interface CallOutput {
+  callId: string;
+  tool: string;
+  /** Its JSON value, or a text that is not JSON. */
+  input: unknown;
+}
 
-/** The parts of a model request that decide which scenario step it belongs to. */
-export interface ModelRequest {
+/** Something that the model said earlier: a tool call, or a text. */
+export type ModelOutput = CallOutput | { text: string };
+
+/** The parts of a model request that its protocol defines. */
+export interface RequestContent {
   /** Names of the tools the agent offers. */
   tools: string[];
   /** All system, developer and user text in the request. */
@@ -31,10 +39,16 @@ export interface ModelRequest {
   outputs: ModelOutput[];
 }
 
+/** The parts of a model request that decide which scenario step it belongs to. */
+export interface ModelRequest extends RequestContent {
+  /** The agent's own ID of the conversation. Undefined when the client sends none. */
+  conversationId: string | undefined;
+}
+
 type Json = Record<string, unknown>;
 
 /** Parses an OpenAI Responses request body. Returns undefined when it has another shape. */
-export function parseResponsesRequest(body: unknown): ModelRequest | undefined {
+export function parseResponsesRequest(body: unknown): RequestContent | undefined {
   if (!isObject(body)) return undefined;
   const input = typeof body.input === "string" ? [{ role: "user", content: body.input }] : body.input;
   if (!Array.isArray(input)) return undefined;
@@ -53,20 +67,24 @@ export function parseResponsesRequest(body: unknown): ModelRequest | undefined {
     toolResults: recent
       .filter((item) => String(item.type).endsWith("_output"))
       .map((item) => ({
-        callId: callIdOf(item.call_id),
+        callId: stringOf(item.call_id),
         output: textOf(item.output),
         isError: undefined,
         isRunning: false,
       })),
     outputs: items.filter(isModelOutput).flatMap((item): ModelOutput[] => {
       if (item.role === "assistant") return outputText(item.content);
-      return item.type === "reasoning" ? [] : [{ callId: callIdOf(item.call_id) }];
+      if (item.type === "reasoning") return [];
+      // Only the arguments of a function are JSON. The input of a custom tool is any text.
+      const input =
+        item.type === "function_call" ? parseJson(item.arguments) : (item.input ?? item.action);
+      return [{ callId: stringOf(item.call_id), tool: stringOf(item.name ?? item.type), input }];
     }),
   };
 }
 
 /** Parses an Anthropic Messages request body. Returns undefined when it has another shape. */
-export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
+export function parseMessagesRequest(body: unknown): RequestContent | undefined {
   if (!isObject(body) || !Array.isArray(body.messages)) return undefined;
   const messages = body.messages.filter(isObject);
   const recent = messages.slice(messages.findLastIndex((message) => message.role === "assistant") + 1);
@@ -83,7 +101,7 @@ export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
       .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
       .filter((block): block is Json => isObject(block) && block.type === "tool_result")
       .map((block) => ({
-        callId: callIdOf(block.tool_use_id),
+        callId: stringOf(block.tool_use_id),
         output: textOf(block.content),
         isError: block.is_error === true,
         isRunning: false,
@@ -94,9 +112,42 @@ export function parseMessagesRequest(body: unknown): ModelRequest | undefined {
         Array.isArray(content) ? content.filter(isObject) : [{ text: content }],
       )
       .flatMap((block) =>
-        block.type === "tool_use" ? [{ callId: callIdOf(block.id) }] : outputText(block.text),
+        block.type === "tool_use"
+          ? [{ callId: stringOf(block.id), tool: stringOf(block.name), input: block.input }]
+          : outputText(block.text),
       ),
   };
+}
+
+/** Reads a text inside nested objects of a request body. Agents add such fields to a protocol. */
+export function textAt(body: unknown, ...path: readonly string[]): string | undefined {
+  let value = body;
+  for (const key of path) value = isObject(value) ? value[key] : undefined;
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/**
+ * The arguments of a function are a text with JSON. Its spaces and the order of its keys mean nothing. A number that
+ * is too long, too large or too close to 0 for JavaScript stays a text, because another number could otherwise look the
+ * same. This text is in an object without a prototype, which no parsed JSON value is. An error message shows it as a
+ * number.
+ */
+function parseJson(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value, (_key, item: unknown, context?: { source?: string }) => {
+      if (typeof item !== "number" || context?.source === undefined) return item;
+      const { source } = context;
+      const digits = source.replace(/e.*$/i, "").replace(/\D/g, "");
+      // Below the smallest normal number, JavaScript keeps fewer digits.
+      const isLost = /[1-9]/.test(digits) && (!Number.isFinite(item) || Math.abs(item) < 2 ** -1022);
+      if (digits.length <= 15 && !isLost) return item;
+      // TypeScript does not know this function yet.
+      return (JSON as typeof JSON & { rawJSON(text: string): unknown }).rawJSON(source);
+    });
+  } catch {
+    return value;
+  }
 }
 
 /** Agents can change the whitespace around a text. */
@@ -110,8 +161,11 @@ function lastUserTextOf(messages: readonly Json[]): string {
   return last?.role === "user" ? textOf(last.content) : "";
 }
 
-/** An ID that is not a string becomes "", which no scripted call ID equals. */
-function callIdOf(value: unknown): string {
+/**
+ * An ID or a name. Another value becomes "", which equals no scripted one. A conversion would make a list with one
+ * name look like the name.
+ */
+function stringOf(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 

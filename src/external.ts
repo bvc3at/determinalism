@@ -4,6 +4,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import type { AgentProfile } from "./agents/profile.ts";
 import type { SessionArtifacts } from "./artifacts.ts";
+import type { HistoryExpectation } from "./conversation.ts";
 import type { History } from "./history.ts";
 import type { Issue, JournalRecord } from "./model.ts";
 import { findProcessesInside } from "./process.ts";
@@ -53,9 +54,9 @@ export interface Session {
   /**
    * Sets the message that starts the next turn of a conversation. The `prompt` option covers the first
    * turn. Call this after the model served the reply of the turn before, and before you send the
-   * message to the agent.
+   * message to the agent. Without `history`, the agent must continue the conversation of the turn before.
    */
-  expectPrompt(prompt: string): void;
+  expectPrompt(prompt: string, options?: ExpectPromptOptions): void;
   /**
    * Ends the session like `close()` and checks the result. Stop the agent first.
    *
@@ -67,6 +68,15 @@ export interface Session {
    * check failed, so it is safe in a `finally` block. After the first call, the result stays the same.
    */
   close(): Promise<ExternalResult>;
+}
+
+export interface ExpectPromptOptions {
+  /**
+   * What the model said earlier in the conversation that gets the message. With it, the message can go to
+   * another conversation of the agent, for example a new one or one that you resumed. A conversation that
+   * already had a turn in this session must still have its whole history.
+   */
+  history?: HistoryExpectation;
 }
 
 /** How to start the agent. Use `env` as the whole environment, not as an addition to your own. */
@@ -185,10 +195,10 @@ export async function openExternal(
     artifacts,
     // A copy, because the final verification reads the original records again.
     journal: () => structuredClone(server.verify().journal),
-    expectPrompt: (prompt) => {
+    expectPrompt: (prompt, { history } = {}) => {
       checkPrompt(prompt);
       if (settled) throw new Error("The session has already ended.");
-      server.expectPrompt(prompt);
+      server.expectPrompt(prompt, { history, inAnyConversation: history !== undefined });
     },
     finish: async () => {
       const result = await settle();

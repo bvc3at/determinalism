@@ -99,6 +99,8 @@ export interface TerminalProfile {
   denyKey: string;
   /** Keys that end the agent, pressed one after the other until it exits. */
   quitKeys: readonly string[];
+  /** Command line that continues a conversation of the agent. `args` are the ones of the first start. */
+  resumeArgs(conversationId: string, args: readonly string[]): string[];
 }
 
 /** Everything that is specific to one agent CLI. */

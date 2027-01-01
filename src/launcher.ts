@@ -1,9 +1,26 @@
 // Replaces itself with the agent. The terminal driver adds the variables of the caller to every process
 // that it starts, so only a new environment at this point keeps them away from the agent.
-import { readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { AgentLaunch } from "./external.ts";
 
-const file = process.argv[2]!;
-const { command, args, env } = JSON.parse(readFileSync(file, "utf8")) as AgentLaunch;
-unlinkSync(file);
+const POLL_MS = 10;
+/** Longer than the library waits for the driver. It matters only when the library is gone. */
+const WAIT_MS = 30_000;
+
+const directory = process.argv[2]!;
+const file = join(directory, "launch.json");
+// The agent starts only when the library knows this process. The library removes the directory when it gives up.
+for (const end = performance.now() + WAIT_MS; !existsSync(file); await delay(POLL_MS)) {
+  if (!existsSync(directory) || performance.now() > end) process.exit(1);
+}
+const { command, args, env, pid } = JSON.parse(readFileSync(file, "utf8")) as AgentLaunch & {
+  pid: number;
+};
+rmSync(directory, { recursive: true });
+if (pid !== process.pid) {
+  process.stderr.write(`The terminal driver reported the process ${pid} instead of ${process.pid}.\n`);
+  process.exit(1);
+}
 process.execve!(command, [command, ...args], env);

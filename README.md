@@ -77,7 +77,7 @@ Read it on the [website](https://bvc3at.github.io/determinalism/) or here.
 | [Checkpoints and history](docs/checkpoints.md) | Look at the transcripts while the model waits |
 | [Runs](docs/runs.md) | Headless runs, checks, errors, and saved files |
 | [External sessions](docs/external.md) | Start the agent from your own program or shell script |
-| [Terminal sessions](docs/terminal.md) | Send input, check the screen and answer permission prompts |
+| [Terminal sessions](docs/terminal.md) | Send input, check the screen, answer permission prompts and restart the agent |
 | [Command line](docs/cli.md) | Options, variables and exit codes of `determinalism with` |
 | [Continuous integration](docs/ci.md) | Pinned agents and a workflow for GitHub Actions |
 | [Isolation and security](docs/isolation.md) | What a run protects, what it stores, and what it does not protect |
@@ -99,7 +99,10 @@ If your application starts the agent, use
 [`open()` or `determinalism with`](docs/external.md). To serve just the model, use `openModel()`.
 
 A headless run and `determinalism with` handle one prompt and one turn. A terminal session and your own agent
-process can have [several turns](docs/scenarios.md#conversations). The API can change before 1.0.
+process can have [several turns](docs/scenarios.md#conversations). Between them, a terminal session can
+[restart the agent](docs/terminal.md#restart-the-agent) with `stop()` and `resume()`, and your application can restart
+its agent or [change the conversation](docs/external.md#several-conversations). `send()` and `expectPrompt()` can check
+the earlier replies with `history`. The API can change before 1.0.
 [Compatibility](docs/compatibility.md) lists the tested versions.
 
 Report bugs in [Issues](https://github.com/bvc3at/determinalism/issues), and vulnerabilities in

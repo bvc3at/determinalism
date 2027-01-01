@@ -118,7 +118,10 @@ export class TmuxOwner {
       this.#session
         .journal()
         .filter(({ outcome }) => outcome.kind === "step" && outcome.action === "reply").length;
+    const listRejected = () =>
+      this.#session.journal().filter(({ outcome }) => outcome.kind === "rejected");
     const before = countReplies();
+    const rejectedBefore = listRejected().length;
     await this.#tmux(socket, "send-keys", "-t", PANE, "-l", prompt);
     await this.#until(socket, "show the prompt in the input area", async () => {
       const lines = (await this.#capture(socket)).split("\n");
@@ -128,9 +131,12 @@ export class TmuxOwner {
     await delay(500);
     await this.#tmux(socket, "send-keys", "-t", PANE, "Enter");
     await this.#until(socket, "finish the turn", async () => {
-      const rejected = this.#session.journal().filter(({ outcome }) => outcome.kind === "rejected");
-      if (rejected.length > 0) throw new Error(`The model rejected ${rejected.length} request(s).`);
-      return countReplies() > before && !(await this.#capture(socket)).includes(BUSY);
+      const [rejected] = listRejected().slice(rejectedBefore);
+      if (!rejected && countReplies() === before) return false;
+      // Also after a rejection, because an agent that is stopped at work can change its conversation.
+      if ((await this.#capture(socket)).includes(BUSY)) return false;
+      if (rejected) throw new Error(`The model rejected a request. ${rejected.issue?.message ?? ""}`);
+      return true;
     });
   }
 

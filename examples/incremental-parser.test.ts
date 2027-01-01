@@ -48,7 +48,7 @@ const READ = "cat note.txt";
 const saveNote = turn(shell(SAVE), checkpoint("saved"), reply("SAVED"));
 const readNote = turn(shell(READ, { expect: "Crème brûlée" }), reply("It is a dessert."));
 
-test("the parser returns every command once while the session goes on", async (t) => {
+test("the parser returns every command once, also after a restart of the agent", async (t) => {
   const reader = new CommandReader();
   /** The call whose result the model got last. */
   const lastCall = () =>
@@ -74,14 +74,21 @@ test("the parser returns every command once while the session goes on", async (t
 
   await terminal.send("Save a note");
   await terminal.expect("SAVED");
-  for (const _ of ["first", "second"]) {
+  for (const time of ["first", "second"]) {
+    if (time === "second") {
+      // A new process continues the same conversation in the same transcript.
+      await terminal.stop();
+      assert.deepEqual(reader.newCommands(await terminal.history.snapshot()), []);
+      await terminal.resume();
+    }
     await terminal.send("Read it");
     await terminal.expect("It is a dessert.");
     // The screen can be ahead of the disk, so this waits for the record too.
     const paths = await terminal.history.snapshot({ until: (paths) => hasResult(paths, lastCall()) });
     assert.deepEqual(reader.newCommands(paths), [READ]);
   }
-  const { artifacts } = await terminal.finish();
+  const { artifacts, processes } = await terminal.finish();
+  assert.equal(processes.length, 2);
   assert.deepEqual(reader.newCommands(artifacts.transcripts), []);
 
   // The agent decides when it writes. These cuts show the parser every kind of incomplete line.

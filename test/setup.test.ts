@@ -98,7 +98,7 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
   assert.deepEqual(await readdir(temporary), ["plain.txt"]);
 });
 
-test("a failed version check stops the processes that it started", async (t) => {
+test("a failed version check stops or reports the processes that it started", async (t) => {
   const temporary = await useTemporary(t);
   const pidFile = join(temporary, "pid.txt");
   const env = { SCRIPTED_AGENT: "broken-version", SCRIPTED_AGENT_PID_FILE: pidFile };
@@ -107,11 +107,14 @@ test("a failed version check stops the processes that it started", async (t) => 
   const pid = Number(await readFile(pidFile, "utf8"));
   assert.ok(pid > 0);
   const alive = isAlive(pid);
-  if (alive) process.kill(pid, "SIGKILL");
 
-  assert.equal(alive, false);
   assert.ok(error instanceof SetupError, String(error));
-  assert.match(error.message, /--version" failed: it exited with code 1\.\nno version here$/);
+  assert.match(error.message, /--version" failed: it exited with code 1\.\nno version here/);
+  // Only Linux shows the environment of a process, which proves where a process without a parent comes from.
+  const isLinux = process.platform === "linux";
+  assert.equal(alive, !isLinux);
+  assert.equal(error.message.includes(`the processes ${pid} work in the sandbox`), !isLinux);
+  assert.equal(error.message.endsWith("no version here"), isLinux);
   assert.deepEqual(await readdir(temporary), ["pid.txt"]);
 });
 

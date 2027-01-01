@@ -37,7 +37,7 @@ waits for. Nothing sends it for you.
 | `modelUrl`, `apiKey` | Address of the model server on `127.0.0.1`, and the dummy key for it |
 | `journal()` | The requests so far. `outcome` tells which step answered each one |
 | `history` | [Snapshots](checkpoints.md#copy-the-history) of the transcripts while the session is open |
-| `expectPrompt(prompt)` | Announces the message of the next turn. See [Several turns](#several-turns) |
+| `expectPrompt(prompt, options)` | Announces the message of the next turn. See [Several turns](#several-turns) and [Several conversations](#several-conversations) |
 | `artifacts` | Paths of the saved files. `artifacts.events` is written during the session |
 | `finish()` | Checks the exchange, saves the files and cleans up. Throws a `SessionError` with a `result` when a check failed |
 | `close()` | Does the same without throwing for a failed check. Safe in `finally`, also after `finish()` |
@@ -68,6 +68,45 @@ turn before, or when it has no turn left. The agent must continue the same conve
 Your program decides when the agent is idle. `expectPrompt()` only announces the message. An agent that still
 works can add the message to the current turn.
 
+### Several conversations
+
+An application can restart an agent, or switch between conversations in the same directory. A test must then show
+that the message went to the right one. Tell the model what it said there earlier:
+
+```ts
+import { claude, conversation, reply, turn } from "determinalism";
+
+const say = (text: string) => turn(reply(text));
+const model = conversation(say("FIRST"), say("SECOND"), say("OK"));
+const session = await claude.open({ model, prompt: "Start" });
+// Your application starts the agent, sends "Start", and stops the agent after FIRST.
+
+session.expectPrompt("Start", { history: { excludes: ["FIRST"] } });
+// Your application starts a new conversation, sends "Start", and stops the agent after SECOND.
+
+session.expectPrompt("Continue", { history: { includes: ["FIRST"], excludes: ["SECOND"] } });
+// Your application continues the first conversation and sends "Continue".
+```
+
+- **With `history`,** the message can go to any conversation of the agent. Each text in `includes` must occur in an
+  earlier reply of the model, and no text in `excludes` may. The model checks this with the first request of the
+  turn, so `expectPrompt()` does not throw for a wrong history. The request is rejected, and `finish()` fails. Give at
+  least one text, and no empty one. Otherwise `expectPrompt()` throws a `SetupError`. It copies both lists at once, so
+  later changes to them have no effect. Only replies count, so the same text in the message, the instructions or a
+  file changes nothing. Two conversations with the same replies look the same here. When that is possible, let one
+  reply differ, or compare `conversationId` in the records of `journal()` whose `outcome.kind` is `"step"`.
+- **Without `history`,** the agent must continue the conversation of the turn before.
+- **In both cases,** a conversation that already had a turn in this session must still have its whole history. A
+  repeated or an old request does not pass.
+- **The ID of a conversation** is `conversationId` in the records of `journal()` and in the lines of
+  `artifacts.events`. It is missing when the client sends no ID, and when the model is a single scenario without
+  turns. The agent made it and accepts it to continue the conversation, with `codex resume <id>` or
+  `claude --resume <id>`. Your application can also find the conversation in its own way. The check does not depend on
+  it.
+- **Stop the agent only when it is idle.** The library does not test how an agent continues a turn that was cut off.
+  After a rejected request, Claude Code can also ask the model for a summary, and the model rejects that request
+  too.
+
 ## Model only
 
 `openModel()` returns the same session without `launch`, `version` and `history`. It needs no agent CLI, so a test
@@ -78,6 +117,17 @@ transcripts, so a snapshot is empty. The client sends POST requests in the proto
 first request contains the prompt. A request for a step must offer tools, including the one that the step
 calls. A request without tools can match only a title rule or a `background` rule. In a shell script, the
 address and the key are `$DETERMINALISM_MODEL_URL` and `$DETERMINALISM_API_KEY`.
+
+A client with several conversations sends the ID of the conversation in each request, as the agents do:
+
+| Protocol | Field |
+| --- | --- |
+| Codex | `client_metadata.thread_id` |
+| Claude Code | `metadata.user_id`, a string with a JSON object that has `session_id` |
+
+The ID is optional. All requests without one belong to the same conversation, which can have several turns. In a model
+with turns, a turn that started with an ID continues only with this ID, and one that started without continues only
+without.
 
 ## From the command line
 
@@ -190,8 +240,10 @@ Stop the agent and its terminal before the session ends, and wait until they hav
 time to exit after the signal, and more on a busy machine. The library gives the processes in the sandbox
 up to 2 seconds to exit, and then looks for a tmux server in the private directory. A process or a server
 that still runs fails the session with a `cleanup` issue. The library names it and does not stop it.
-`determinalism with` stops only the process group and the child processes of its command. The command runs
-in its own session and cannot open `/dev/tty`.
+`determinalism with` stops only the process group and the child processes of its command. When the command has ended
+and nothing proves that a process of the group belongs to it, the result has a `cleanup` issue instead. To recognize
+its processes, the tool sets `DETERMINALISM_LAUNCH_ID`, which works only on Linux. The command runs in its own session
+and cannot open `/dev/tty`.
 
 The session saves the [common artifacts](runs.md#saved-files) and live events in `events.jsonl`.
 The external owner handles the agent's stdout and stderr. Keep the saved files for diagnosis or remove

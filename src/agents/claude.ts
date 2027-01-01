@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseMessagesRequest } from "../wire.ts";
+import { parseMessagesRequest, textAt } from "../wire.ts";
 import type { AgentProfile } from "./profile.ts";
 
 export const claudeProfile: AgentProfile = {
@@ -18,7 +18,10 @@ export const claudeProfile: AgentProfile = {
     },
   ],
 
-  parseRequest: parseMessagesRequest,
+  parseRequest(body) {
+    const content = parseMessagesRequest(body);
+    return content && { ...content, conversationId: findSessionId(body) };
+  },
 
   toNativeCall(step, workspace) {
     switch (step.type) {
@@ -100,8 +103,19 @@ export const claudeProfile: AgentProfile = {
     approveKey: "Enter",
     denyKey: "Escape",
     quitKeys: ["Ctrl+C", "Ctrl+C", "Ctrl+C"],
+    resumeArgs: (conversationId, args) => ["--resume", conversationId, ...args],
   },
 };
+
+/** The field for the user has a JSON object, and one of its members is the ID of the session. */
+function findSessionId(body: unknown): string | undefined {
+  try {
+    return textAt(JSON.parse(textAt(body, "metadata", "user_id") ?? "null"), "session_id");
+  } catch {
+    // Another client can send any text.
+    return undefined;
+  }
+}
 
 /**
  * An open question replaces the input area. Above an input area, it is only text that quotes a question.

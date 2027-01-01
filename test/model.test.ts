@@ -630,6 +630,8 @@ test("a tool input without a JSON form is rejected before the start", async () =
 interface Dialect {
   profile: AgentProfile;
   request(...items: Item[]): Item;
+  /** The part of a request that names the conversation. */
+  identity(conversationId: string): Item;
   user(text: string): Item;
   /** A call and its result. */
   exchange(id: string, output: string): Item[];
@@ -640,6 +642,7 @@ const dialects: Dialect[] = [
   {
     profile: codexProfile,
     request: codexRequest,
+    identity: (thread_id) => ({ client_metadata: { thread_id } }),
     user,
     exchange: (id, text) => [call(id), output(id, text)],
     reply: (text) => ({ type: "message", role: "assistant", content: [{ type: "output_text", text }] }),
@@ -648,6 +651,7 @@ const dialects: Dialect[] = [
   {
     profile: claudeProfile,
     request: claudeRequest,
+    identity: (session_id) => ({ metadata: { user_id: JSON.stringify({ session_id }) } }),
     user: claudeText,
     exchange: (id, text) => [claudeCall(id), claudeUser(claudeOutput(id, text))],
     reply: assistant,
@@ -658,9 +662,28 @@ const dialects: Dialect[] = [
   },
 ];
 
+/** The same items, but with another tool or another command in every call. */
+function changeCall(items: Item[], { name, command }: { name?: unknown; command?: string }): Item[] {
+  return items.map((item) => {
+    if (item.type === "function_call")
+      return {
+        ...item,
+        ...(name !== undefined && { name }),
+        ...(command && { arguments: JSON.stringify({ command }) }),
+      };
+    if (item.role !== "assistant" || !Array.isArray(item.content)) return item;
+    const content = item.content.map((block: Item) =>
+      block.type === "tool_use"
+        ? { ...block, ...(name !== undefined && { name }), ...(command && { input: { command } }) }
+        : block,
+    );
+    return { ...item, content };
+  });
+}
+
 const AGAIN = turn(shell("printf OK", { expect: "OK" }), reply("DONE"));
 
-for (const { profile, request, user, exchange, reply: said, title } of dialects) {
+for (const { profile, request, identity, user, exchange, reply: said, title } of dialects) {
   const { name, callIdPrefix: id, rejectStatus } = profile;
   /** The history after a turn whose text is always the same. */
   const past = (callId: string) => [user(PROMPT), ...exchange(callId, "OK"), said("DONE")];
@@ -828,7 +851,353 @@ for (const { profile, request, user, exchange, reply: said, title } of dialects)
     assert.deepEqual(model.codes(), ["duplicate-step", "duplicate-step", "missing-step"]);
     assert.match(model.verify().issues[0]!.message, /turn 2, step 1 was already served\.$/);
   });
+
+  /** A request of one of several conversations. */
+  const from = (conversationId: string, ...items: Item[]) => ({
+    ...request(...items),
+    ...identity(conversationId),
+  });
+
+  test(`${name}: a turn belongs to the conversation of the turn before`, async (t) => {
+    const model = await start(t, profile, conversation(AGAIN, AGAIN));
+    await model.send(from("a", user(PROMPT)));
+    await model.send(from("a", user(PROMPT), ...exchange(`${id}1`, "OK")));
+    model.expectPrompt(PROMPT);
+    const next = [...first, user(PROMPT)];
+    // The same history, but a copy of the conversation, and then a client that hides where it comes from.
+    assert.equal((await model.send(from("b", ...next))).status, rejectStatus);
+    assert.equal((await model.send(request(...next))).status, rejectStatus);
+    assert.match((await model.send(from("a", ...next))).text, /_2_1/);
+    const last = [...next, ...exchange(`${id}2_1`, "OK")];
+    assert.equal((await model.send(from("b", ...last))).status, rejectStatus);
+    assert.match((await model.send(from("a", ...last))).text, /DONE/);
+    const { issues, journal } = model.verify();
+    assert.deepEqual(
+      issues.map(({ code, turn, step }) => [code, turn, step]),
+      [1, 1, 2].map((step) => ["unexpected-request", 2, step]),
+    );
+    assert.match(issues[0]!.message, /it belongs to the conversation "b" instead of "a"/);
+    assert.match(issues[1]!.message, /it belongs to the conversation without an ID instead of "a"/);
+    assert.deepEqual(
+      journal.map(({ conversationId }) => conversationId),
+      ["a", "a", "b", undefined, "a", "b", "a"],
+    );
+  });
+
+  test(`${name}: every request of the first turn belongs to one conversation`, async (t) => {
+    const model = await start(t, profile, conversation(AGAIN, AGAIN));
+    await model.send(from("a", user(PROMPT)));
+    const last = [user(PROMPT), ...exchange(`${id}1`, "OK")];
+    for (const stray of [from("b", ...last), request(...last), from("a", said("Old"), ...last)]) {
+      const refused = await model.send(stray);
+      assert.equal(refused.status, rejectStatus);
+      assert.doesNotMatch(refused.text, /DONE/);
+    }
+    assert.equal(model.isTurnComplete(), false);
+    assert.match((await model.send(from("a", ...last))).text, /DONE/);
+    const { issues } = model.verify();
+    assert.deepEqual(
+      issues.slice(0, 3).map(({ code, turn, step }) => [code, turn, step]),
+      [2, 2, 2].map((step) => ["unexpected-request", 1, step]),
+    );
+    assert.match(issues[0]!.message, /it belongs to the conversation "b" instead of "a"/);
+    assert.match(issues[1]!.message, /it belongs to the conversation without an ID instead of "a"/);
+    assert.match(
+      issues[2]!.message,
+      /does not continue the conversation\. Earlier model outputs: "Old", /,
+    );
+    assert.equal(model.conversationId(), "a");
+  });
+
+  test(`${name}: a call in the history keeps its tool and its input`, async (t) => {
+    const model = await start(t, profile, conversation(AGAIN, AGAIN));
+    await model.send(request(user(PROMPT)));
+    await model.send(request(user(PROMPT), ...exchange(`${id}1`, "OK")));
+    model.expectPrompt(PROMPT);
+    const changes = [{ command: "printf OTHER" }, { name: "Read" }];
+    for (const change of changes) {
+      const refused = await model.send(request(...changeCall(first, change), user(PROMPT)));
+      assert.equal(refused.status, rejectStatus);
+    }
+    const { issues } = model.verify();
+    const what = `does not continue the conversation\\. The call "${id}1" is now `;
+    assert.match(
+      issues[0]!.message,
+      new RegExp(`${what}\\w+ with .*OTHER.*\\. Expected: \\w+ with "{}"`),
+    );
+    assert.match(issues[1]!.message, new RegExp(`${what}Read with "{}"\\. Expected: \\w+ with "{}"`));
+    // The turn is still available.
+    assert.match((await model.send(request(...first, user(PROMPT)))).text, /_2_1/);
+  });
+
+  test(`${name}: a changed value in the input of a call changes the history`, async (t) => {
+    const model = await start(
+      t,
+      profile,
+      conversation(AGAIN, turn(reply("OTHER")), turn(reply("DONE"))),
+    );
+    const ran = (command: string) => [
+      user(PROMPT),
+      ...changeCall(exchange(`${id}1`, "OK"), { command }),
+    ];
+    await model.send(from("a", user(PROMPT)));
+    assert.match((await model.send(from("a", ...ran("printf OK")))).text, /DONE/);
+    const again = (command: string) => from("a", ...ran(command), said("DONE"), user(PROMPT));
+    // In between, another conversation goes on.
+    model.expectPrompt(PROMPT, { history: { excludes: ["DONE"] }, inAnyConversation: true });
+    assert.match((await model.send(from("b", user(PROMPT)))).text, /OTHER/);
+    model.expectPrompt(PROMPT, { history: { includes: ["DONE"] }, inAnyConversation: true });
+    assert.equal((await model.send(again("printf NO"))).status, rejectStatus);
+    assert.match(
+      model.verify().issues[0]!.message,
+      /The call "\w+1" is now \w+ with .*printf NO.*\. Expected: \w+ with .*printf OK/,
+    );
+    assert.match((await model.send(again("printf OK"))).text, /DONE/);
+  });
+
+  test(`${name}: the first repetition of a call sets its input, and nothing else`, async (t) => {
+    const two = turn(shell("printf OK"), shell("printf OK"), reply("DONE"));
+    const model = await start(t, profile, conversation(two));
+    await model.send(request(user(PROMPT)));
+    const [first, second] = [exchange(`${id}1`, "OK"), exchange(`${id}2`, "OK")];
+    const [called, result] = first as [Item, Item];
+    const [otherCall] = exchange("call_other", "OK") as [Item, Item];
+    const withoutInput = JSON.parse(
+      JSON.stringify(called, (key, value) => (/^(arguments|input)$/.test(key) ? undefined : value)),
+    );
+    const names = ["Read", ["exec_command"], ["Bash"], { toString: 1 }, null];
+    const strays = [otherCall, withoutInput, ...names.flatMap((name) => changeCall([called], { name }))];
+    for (const stray of strays) {
+      const refused = await model.send(request(user(PROMPT), stray, result));
+      assert.equal(refused.status, rejectStatus, JSON.stringify(stray));
+    }
+    // The agent keeps its own form of the input, and then this form counts.
+    const own = changeCall(first, { command: "printf 'OK'" });
+    assert.match((await model.send(request(user(PROMPT), ...own))).text, new RegExp(`${id}2`));
+    assert.equal((await model.send(request(user(PROMPT), ...first, ...second))).status, rejectStatus);
+    assert.match((await model.send(request(user(PROMPT), ...own, ...second))).text, /DONE/);
+    assert.equal(model.codes().length, strays.length + 1);
+  });
+
+  test(`${name}: a turn stays in the conversation that it was started in`, async (t) => {
+    const model = await start(t, profile, conversation(turn(reply("ROOT-A")), AGAIN));
+    await model.send(from("a", user(PROMPT)));
+    model.expectPrompt(PROMPT, { history: { excludes: ["ROOT-A"] }, inAnyConversation: true });
+    assert.match((await model.send(from("b", user(PROMPT)))).text, /_2_1/);
+    const last = [user(PROMPT), ...exchange(`${id}2_1`, "OK")];
+    for (const stray of ["a", "c"]) {
+      assert.equal((await model.send(from(stray, ...last))).status, rejectStatus);
+    }
+    assert.match((await model.send(from("b", ...last))).text, /DONE/);
+    assert.deepEqual(model.codes(), ["unexpected-request", "unexpected-request"]);
+  });
+
+  const say = (text: string) => turn(reply(text));
+  /** Two conversations with the same messages. Only the first replies differ, and no request shows them. */
+  const openTwo = async (t: TestContext) => {
+    const model = await start(
+      t,
+      profile,
+      conversation(say("ROOT-A"), say("ROOT-B"), say("OK"), say("OK"), say("OK")),
+    );
+    await model.send(from("a", user(PROMPT)));
+    model.expectPrompt(PROMPT, { history: { excludes: ["ROOT-A"] }, inAnyConversation: true });
+    assert.match((await model.send(from("b", user(PROMPT)))).text, /ROOT-B/);
+    return model;
+  };
+  const rootA = [user(PROMPT), said("ROOT-A")];
+  const rootB = [user(PROMPT), said("ROOT-B")];
+  const expectA = { history: { includes: ["ROOT-A"], excludes: ["ROOT-B"] }, inAnyConversation: true };
+  const expectB = { history: { includes: ["ROOT-B"], excludes: ["ROOT-A"] }, inAnyConversation: true };
+  const go = user("Continue");
+
+  test(`${name}: the expected history tells two conversations apart`, async (t) => {
+    const model = await openTwo(t);
+    const turns: [string, Item[], typeof expectA][] = [
+      ["a", [...rootA, go], expectA],
+      ["b", [...rootB, go], expectB],
+      ["a", [...rootA, go, said("OK"), go], expectA],
+    ];
+    for (const [conversationId, items, expected] of turns) {
+      model.expectPrompt("Continue", expected);
+      assert.match((await model.send(from(conversationId, ...items))).text, /OK/);
+    }
+    const { issues, journal } = model.verify();
+    assert.deepEqual(issues, []);
+    assert.deepEqual(
+      journal.map(({ conversationId }) => conversationId),
+      ["a", "b", "a", "b", "a"],
+    );
+  });
+
+  const lacksA = /its earlier replies do not include "ROOT-A"\. Earlier model outputs: none/;
+  /** Requests with the expected message. None of them comes from the conversation with ROOT-A. */
+  const strays: [string, unknown, RegExp][] = [
+    [
+      "the other conversation",
+      from("b", ...rootB, go),
+      /its earlier replies do not include "ROOT-A" and include "ROOT-B", which must not be there\. Earlier model outputs: "ROOT-B"/,
+    ],
+    ["a new conversation", from("c", go), lacksA],
+    ["a new conversation that quotes the reply", from("c", user("ROOT-A"), go), lacksA],
+    [
+      "a new conversation with the reply in its instructions",
+      { ...from("c", go), instructions: "ROOT-A", system: "ROOT-A" },
+      lacksA,
+    ],
+    [
+      "the right conversation without its history",
+      from("a", go),
+      /does not continue the conversation\. Earlier model outputs: none\. Expected: "ROOT-A"/,
+    ],
+    [
+      "the right conversation with a reply that the model never gave",
+      from("a", ...rootA, go, said("OK"), go),
+      /does not continue the conversation\. Earlier model outputs: "ROOT-A", "OK"\. Expected: "ROOT-A"/,
+    ],
+    [
+      "a copy that has both replies",
+      from("c", ...rootA, ...rootB, go),
+      /its earlier replies include "ROOT-B", which must not be there/,
+    ],
+  ];
+  for (const [what, body, message] of strays) {
+    test(`${name}: ${what} does not have the expected history`, async (t) => {
+      const model = await openTwo(t);
+      model.expectPrompt("Continue", expectA);
+      const refused = await model.send(body);
+      assert.equal(refused.status, rejectStatus);
+      assert.doesNotMatch(refused.text, /OK/);
+      assert.match(model.verify().issues[0]!.message, message);
+      assert.deepEqual(model.verify().issues[0]!.turn, 3);
+      assert.match((await model.send(from("a", ...rootA, go))).text, /OK/);
+    });
+  }
+
+  test(`${name}: only replies count as the expected history, and no part of a tool call`, async (t) => {
+    const tooled = [
+      user(PROMPT),
+      ...changeCall(exchange("ROOT-A", "ROOT-A"), { command: "ROOT-A" }),
+      said("Other"),
+      go,
+    ];
+    const lacks = await openTwo(t);
+    lacks.expectPrompt("Continue", expectA);
+    assert.equal((await lacks.send(from("c", ...tooled))).status, rejectStatus);
+    assert.match(lacks.verify().issues[0]!.message, /do not include "ROOT-A"\. /);
+    const excludes = await openTwo(t);
+    excludes.expectPrompt("Continue", { history: { excludes: ["ROOT-A"] }, inAnyConversation: true });
+    assert.match((await excludes.send(from("c", ...tooled))).text, /OK/);
+  });
+
+  test(`${name}: an expected history can come from getters`, async (t) => {
+    const reads: string[] = [];
+    class Expected {
+      get includes() {
+        reads.push("includes");
+        return reads.length > 2 ? ["OTHER"] : ["ROOT-A"];
+      }
+      get excludes() {
+        reads.push("excludes");
+        return reads.length > 2 ? ["ROOT-A"] : ["ROOT-B"];
+      }
+    }
+    const model = await openTwo(t);
+    model.expectPrompt("Continue", { history: new Expected(), inAnyConversation: true });
+    assert.deepEqual(reads, ["includes", "excludes"]);
+    assert.equal((await model.send(from("c", go))).status, rejectStatus);
+    assert.match((await model.send(from("a", ...rootA, go))).text, /OK/);
+  });
+
+  test(`${name}: a repeated request does not pass as a new conversation`, async (t) => {
+    const expected = { history: { excludes: ["OTHER"] }, inAnyConversation: true };
+    for (const send of [from.bind(null, "a"), request]) {
+      const model = await start(t, profile, conversation(say("OK"), say("OK")));
+      await model.send(send(user(PROMPT)));
+      model.expectPrompt(PROMPT, expected);
+      assert.equal((await model.send(send(user(PROMPT)))).status, rejectStatus);
+      assert.deepEqual(model.codes(), ["duplicate-step", "missing-step"]);
+      assert.match((await model.send(from("b", user(PROMPT)))).text, /OK/);
+    }
+  });
+
+  test(`${name}: an expected history does not replace the conversation of the session`, async (t) => {
+    const model = await start(t, profile, conversation(say("ROOT-A"), say("OK")));
+    await model.send(from("a", user(PROMPT)));
+    const includes = ["ROOT-A"];
+    model.expectPrompt("Continue", { history: { includes } });
+    // The model has its own copy.
+    includes[0] = "OTHER";
+    assert.equal((await model.send(from("b", ...rootA, go))).status, rejectStatus);
+    assert.match((await model.send(from("a", ...rootA, go))).text, /OK/);
+    assert.deepEqual(model.codes(), ["unexpected-request"]);
+  });
+
+  test(`${name}: a scenario on its own does not look at the conversation`, async (t) => {
+    const model = await start(t, profile, AGAIN);
+    await model.send(from("a", user(PROMPT)));
+    assert.equal((await model.send(from("b", user(PROMPT)))).status, rejectStatus);
+    assert.match((await model.send(from("b", user(PROMPT), ...exchange(`${id}1`, "OK")))).text, /DONE/);
+    assert.deepEqual(model.codes(), ["duplicate-step"]);
+    for (const record of model.verify().journal) assert.ok(!("conversationId" in record));
+  });
+
+  test(`${name}: a client can put anything where the agent has its ID`, async (t) => {
+    const model = await start(t, profile, conversation(AGAIN, AGAIN));
+    const values = [undefined, null, 1, "", [], {}, ["a"]];
+    const texts = ["no JSON", "null", '"text"', "{}", '{"session_id":1}', '{"session_id":""}'];
+    const fields = [
+      ...values.map((value) => ({
+        metadata: { user_id: value },
+        client_metadata: { thread_id: value },
+      })),
+      ...texts.map((text) => ({ metadata: { user_id: text } })),
+    ];
+    for (const extra of fields) {
+      await model.send({ ...request(user("Something else")), ...extra });
+    }
+    await model.send({ ...request(user(PROMPT)), metadata: "text", client_metadata: 1 });
+    const { journal } = model.verify();
+    assert.equal(journal.at(-1)?.outcome.kind, "step");
+    for (const record of journal) assert.equal(record.conversationId, undefined);
+  });
 }
+
+test("an expected history must name a text", async (t) => {
+  const model = await start(t, codexProfile, conversation(AGAIN, AGAIN), [], { prompt: undefined });
+  const invalid: [unknown, RegExp][] = [
+    [{}, /"history" must have at least one text in "includes" or "excludes"/],
+    [{ includes: [], excludes: [] }, /"history" must have at least one text/],
+    [{ includes: "ROOT" }, /"history\.includes" must be a list of texts that are not empty/],
+    [{ includes: [" "] }, /"history\.includes" must be a list of texts/],
+    [{ includes: ["ROOT"], excludes: [/ROOT/] }, /"history\.excludes" must be a list of texts/],
+    [null, /"history" must be an object/],
+    ["ROOT", /"history" must be an object/],
+  ];
+  for (const [history, message] of invalid) {
+    const options = { history } as Parameters<typeof model.expectPrompt>[1];
+    assert.throws(() => model.expectPrompt(PROMPT, options), { name: "SetupError", message });
+  }
+  // The turn is still free.
+  model.expectPrompt(PROMPT);
+  assert.equal((await model.send(codexRequest(user(PROMPT)))).status, 200);
+});
+
+test("the input of a custom tool is a text, also when it looks like JSON", async (t) => {
+  const model = await start(t, codexProfile, conversation(turn(reply("OK")), turn(reply("OK"))));
+  const old = (input: string) => [
+    user("Earlier prompt"),
+    { type: "custom_tool_call", call_id: "call_old", name: "apply_patch", input },
+    { type: "custom_tool_call_output", call_id: "call_old", output: "Done" },
+    assistant("Earlier reply"),
+    user(PROMPT),
+  ];
+  await model.send(codexRequest(...old('{"a":1}')));
+  model.expectPrompt(PROMPT);
+  const next = (input: string) => codexRequest(...old(input), assistant("OK"), user(PROMPT));
+  assert.equal((await model.send(next('{ "a": 1 }'))).status, 400);
+  assert.equal((await model.send(next('{"a":1}'))).status, 200);
+});
 
 test("turns without tools need the history too", async (t) => {
   const say = turn(reply("OK"));
@@ -1286,3 +1655,54 @@ test("a held reply does not end its turn", { timeout: 30_000 }, async (t) => {
   await response;
   model.expectPrompt(PROMPT);
 });
+
+test("codex: a long number in the input of a call keeps all its digits", async (t) => {
+  const twice = conversation(turn(shell("printf OK"), reply("DONE")), turn(reply("DONE")));
+  const model = await start(t, codexProfile, twice);
+  const history = (number: string) => [
+    user(PROMPT),
+    { ...call("call_det_1"), arguments: `{"id": ${number}}` },
+    output("call_det_1", "OK"),
+  ];
+  await model.send(codexRequest(user(PROMPT)));
+  await model.send(codexRequest(...history("9007199254740992")));
+  model.expectPrompt(PROMPT);
+  const again = (number: string) =>
+    codexRequest(...history(number), { role: "assistant", content: "DONE" }, user(PROMPT));
+  // JavaScript reads the same number from both texts.
+  assert.equal((await model.send(again("9007199254740993"))).status, codexProfile.rejectStatus);
+  assert.match(model.verify().issues[0]!.message, /9007199254740993.*Expected: .*9007199254740992/);
+  // An object with the same digits is another input.
+  const wrapped = await model.send(again('{"number": "9007199254740992"}'));
+  assert.equal(wrapped.status, codexProfile.rejectStatus);
+  const [, issue] = model.verify().issues;
+  assert.ok(
+    issue!.message.includes(String.raw`{\"id\":{\"number\":\"9007199254740992\"}}". Expected: `),
+  );
+  assert.ok(issue!.message.includes(String.raw`"{\"id\":9007199254740992}"`), issue!.message);
+  assert.match((await model.send(again("9007199254740992"))).text, /DONE/);
+});
+
+for (const [kind, first, other] of [
+  ["large", "1e400", "2e400"],
+  ["small", "1e-400", "2e-400"],
+] as const) {
+  test(`codex: a number in the input of a call that is too ${kind} for JavaScript keeps its value`, async (t) => {
+    const twice = conversation(turn(shell("printf OK"), reply("DONE")), turn(reply("DONE")));
+    const model = await start(t, codexProfile, twice);
+    const history = (number: string) => [
+      user(PROMPT),
+      { ...call("call_det_1"), arguments: `{"id": ${number}}` },
+      output("call_det_1", "OK"),
+    ];
+    await model.send(codexRequest(user(PROMPT)));
+    await model.send(codexRequest(...history(first)));
+    model.expectPrompt(PROMPT);
+    const again = (number: string) =>
+      codexRequest(...history(number), { role: "assistant", content: "DONE" }, user(PROMPT));
+    assert.equal((await model.send(again(other))).status, codexProfile.rejectStatus);
+    const { message } = model.verify().issues[0]!;
+    assert.ok(message.includes(other) && message.includes(first), message);
+    assert.match((await model.send(again(first))).text, /DONE/);
+  });
+}
