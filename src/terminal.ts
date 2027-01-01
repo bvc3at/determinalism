@@ -293,7 +293,8 @@ class AgentTerminal implements Terminal {
         return false;
       }
       completed ??= performance.now();
-      return idle.end !== undefined && performance.now() - completed > STABLE_MS;
+      const isShown = idle.end !== undefined || now.end !== undefined;
+      return isShown && performance.now() - completed > STABLE_MS;
     };
     await this.#until("show the prompt in the conversation", isSubmitted, limit);
   }
@@ -301,7 +302,12 @@ class AgentTerminal implements Terminal {
   /** Tells whether the screen shows the prompt once more than before. */
   #isNewPrompt(now: PromptOnScreen, before: PromptOnScreen): boolean {
     if (now.end === undefined) return false;
-    if (now.count > before.count || before.end === undefined) return true;
+    const isMore = now.count > before.count;
+    // An earlier prompt with its last output can come into view, or the rest of its output can change.
+    const kept = this.#profile.keptOutput?.(before.output);
+    if (kept && !(isMore && before.count > 0) && `\n${now.output}\n`.includes(`\n${kept}\n`))
+      return false;
+    if (isMore || before.end === undefined) return true;
     // Other text on the first screen can look like the end of the prompt.
     const output = before.output.trimEnd();
     if (output === "") return now.end !== before.end;

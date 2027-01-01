@@ -107,6 +107,8 @@ export const codexProfile: AgentProfile = {
       findInput(lines) !== undefined && lines.some((line) => /^ *determinalism \w+ · /.test(line)),
     isBusy: (lines) => hasBusyStatus(lines) || findProgress(lines) !== undefined,
     findProgress: (lines) => (hasBusyStatus(lines) ? undefined : findProgress(lines)),
+    // After the turn, a line such as "▸ Worked for 3s" replaces the commands above the last reply.
+    keptOutput: (output) => output.trimEnd().split("\n\n").at(-1)!.replace(/^\n/, ""),
     findInput,
     collapsedPaste: /\[Pasted Content \d+ chars\]/,
     findPermission,

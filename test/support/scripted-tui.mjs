@@ -71,6 +71,12 @@ let answer;
 
 async function submit(prompt) {
   turn += 1;
+  if (mode === "folds-late" && turn > 1) {
+    // Like Codex, it replaces the commands above the last reply, here only after the next prompt.
+    conversation[conversation.findLastIndex((line) => line.startsWith("  ▸ Ran "))] = "▸ Worked for 1s";
+    draw();
+    await delay(600);
+  }
   if (mode === "ignores-enter" || (mode === "ignores-second-enter" && turn > 1)) return;
   input = "";
   // Real agents add a message to the turn that still runs.
@@ -102,6 +108,8 @@ async function submit(prompt) {
       history.push(message);
       if (mode !== "instant") await delay(150);
       conversation.push("", `• ${message.content[0].text}`);
+      // Codex can end its output with an indented line of its own.
+      if (mode === "folds-late") conversation.push("", "  └ Tip: Ask for help");
       draw();
       if (["finishes-late", "looks-idle"].includes(mode)) await delay(600);
       isBusy = false;
@@ -154,6 +162,7 @@ async function run(call) {
     isBusy = true;
     draw();
   }
+  if (mode === "folds-late") conversation.push("", `  ▸ Ran ${cmd}`);
   writeFileSync("ran.txt", cmd);
   const output = mode === "wrong-output" ? "nothing" : "PROOF";
   return `Process exited with code 0\nOutput:\n${output}`;

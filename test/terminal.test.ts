@@ -491,6 +491,22 @@ describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
     }
   }
 
+  for (const rows of [40, 12]) {
+    for (const permissions of ["scenario", "ask"] as const) {
+      test(`an earlier turn whose output still changes is not the new one, ${rows} rows, permissions "${permissions}"`, async (t) => {
+        const options = { model: conversation(model, model, model), rows, permissions };
+        const terminal = await open(t, "folds-late", options);
+        for (const turn of [1, 2, 3]) {
+          await terminal.send("Go");
+          if (permissions === "ask") await terminal.approve();
+          await terminal.expect("ALL-DONE");
+          assert.equal(served(terminal).length, turn * 2);
+        }
+        await terminal.finish();
+      });
+    }
+  }
+
   test("the prompt of an earlier turn is not the submitted one", async (t) => {
     const terminal = await open(t, "ignores-second-enter", { model: conversation(model, model) });
     await terminal.send("Go");

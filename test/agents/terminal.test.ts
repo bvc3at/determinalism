@@ -234,6 +234,19 @@ describe("real agents in a terminal", { concurrency: 4, timeout: 90_000 }, () =>
       await terminal.finish();
     });
 
+    test(`${name}: send() returns while the turn goes on, also when the screen has room for one turn`, async (t) => {
+      const slow = turn(shell("sleep 4"), reply("SLOW-DONE"));
+      const terminal = await open(t, agent, { model: conversation(slow, slow), rows: 14 });
+      for (const turns of [1, 2]) {
+        await terminal.send("Go");
+        const steps = terminal.journal().filter(({ outcome }) => outcome.kind === "step");
+        assert.ok(steps.length < turns * 2, "The prompt counted as submitted only after its turn.");
+        await terminal.expect("SLOW-DONE");
+        assert.equal(terminal.journal().at(-1)!.toolResults.length, 1);
+      }
+      await terminal.finish();
+    });
+
     test(`${name}: a reply can repeat the prompt behind its sign`, async (t) => {
       const text = `PROOF\n${agent === codex ? "›" : "❯"} Go\nCOUNTED`;
       const terminal = await open(t, agent, {
