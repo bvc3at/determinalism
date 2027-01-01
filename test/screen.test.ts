@@ -184,6 +184,36 @@ test("the end of a long prompt is found after its start left the screen", () => 
   assert.equal(after("• Some output\n• More", prompt), undefined);
 });
 
+for (const sign of ["•", "⏺", "●"]) {
+  test(`a reply that starts with ${sign} is not the rest of a prompt that left the screen`, () => {
+    const prompt = "Please say DONE";
+    assert.equal(after(`${sign} DONE`, prompt), undefined);
+    assert.equal(after(`\n${sign} DONE\n\nMore`, prompt), undefined);
+    // The prompt wraps, and only its last row is still there.
+    assert.equal(after(`  say DONE\n\n${sign} DONE`, prompt), `\n${sign} DONE`);
+    assert.equal(after(`› Please say\n  DONE\n\n${sign} DONE`, prompt), `\n${sign} DONE`);
+    // The agent does not draw the language of a code block, and the reply has the same word.
+    assert.equal(after(`› Say\n\n${sign} DONE`, "Say\n```DONE\n```"), `\n${sign} DONE`);
+  });
+}
+
+test("Claude Code is busy only when its status says so, also when the status wraps", () => {
+  const { isBusy } = claudeProfile.terminal;
+  const withStatus = (status: string) => linesOf(claude.replace("? for shortcuts", status));
+  assert.ok(!isBusy(linesOf(claude)));
+  for (const status of [
+    "esc to interrupt",
+    "esc to\n  interrupt",
+    "esc\n  to interrupt · ← for agents",
+  ]) {
+    assert.ok(isBusy(withStatus(status)), status);
+    assert.ok(!isBusy(linesOf(claude.replace("DONE", status))), `reply: ${status}`);
+    assert.ok(!isBusy(linesOf(claude.replace("\n❯\n", `\n❯ ${status}\n`))), `input: ${status}`);
+  }
+  // The end of a typed prompt and the status do not belong together.
+  assert.ok(!isBusy(linesOf(claude.replace("\n❯\n", "\n❯ Press esc to\n").replace("⏸", "interrupt"))));
+});
+
 test("text matches across wrapped lines, and expressions match the lines as they are", () => {
   assert.ok(includesText("• All tests\n  passed", "All tests passed"));
   assert.ok(!includesText("• MUN\n  DONE", "MUNDONE"));

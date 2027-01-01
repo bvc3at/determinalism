@@ -42,6 +42,8 @@ export function endOfPrompt(
   // Symbols after the last letter of the prompt can have rows of their own.
   let symbols = prompt.split(/[\p{L}\p{N}]/u).at(-1)!;
   for (let index = Math.max(start, 0); index < lines.length; index += 1) {
+    // The agents indent every row of a prompt after its first one, and start their own output with a symbol.
+    if (index !== start && /^[^\p{L}\p{N}\s]/u.test(lines[index]!)) break;
     const line = lettersOf(lines[index]!);
     if (line === "" && index !== start) {
       const row = lines[index]!.trim();
