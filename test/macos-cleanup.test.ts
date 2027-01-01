@@ -49,7 +49,8 @@ const execFile = Object.assign(() => assert.fail("not promisified"), {
     stderr: "",
   }),
 });
-mock.property(childProcess, "execFile", execFile as never);
+// Not mock.method(), because its function can keep the promisified form of the real one.
+Object.assign(childProcess, { execFile });
 mock.method(childProcess, "spawnSync", ((
   _tool: string,
   args: string[],
@@ -73,6 +74,8 @@ const command = Object.assign(new EventEmitter(), {
 });
 mock.method(childProcess, "spawn", (() => command) as never);
 syncBuiltinESMExports();
+// Otherwise the library would list the real processes.
+assert.equal((await import("node:child_process")).execFile, execFile);
 const { ownProcess, runProcess } = await import("../src/process.ts");
 
 /** Starts with fast checks and a list of the agent and its children. */
