@@ -182,6 +182,23 @@ test("the shell script does not clean up after a failed start", async (t) => {
   assert.equal(readSignals(), "");
 });
 
+test("the shell script closes only its own session when the agent ignores the signal", async (t) => {
+  const { listCommands, listNames, readSignals, runHelper, write } = createFixture(t);
+  write("stay-open");
+  // Makes the time limit of the shutdown pass at once.
+  await runHelper({}, "SECONDS=$((SECONDS + 10))");
+  const commands = listCommands();
+  const kills = commands.filter(({ name }) => name === "kill-session");
+  assert.deepEqual(
+    kills.map(({ command }) => command),
+    [["kill-session", "-t", "=agent"]],
+  );
+  assert.equal(listNames().at(-1), "kill-session");
+  assert.equal(listNames().includes("kill-server"), false);
+  assert.equal(new Set(commands.map(({ socket }) => socket)).size, 1);
+  assert.equal(readSignals(), "-HUP -- -4242\n");
+});
+
 test("the shell script never signals a malformed process ID", async (t) => {
   const { readSignals, runHelper, write } = createFixture(t);
   for (const pid of ["", "0", "1", "-1", "012", "12x", "42\n43", "99999999999"]) {
