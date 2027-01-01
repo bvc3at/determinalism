@@ -14,14 +14,28 @@ export function lettersOf(text: string): string {
   return text.normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "");
 }
 
+/** Finds the lines where the prompt can start. Several turns can have the same prompt. */
+export function startsOfPrompt(lines: readonly string[], prompt: string, sign: string): number[] {
+  const letters = lettersOf(prompt);
+  return lines.flatMap((line, index) =>
+    line.startsWith(sign) && letters.includes(lettersOf(line)) ? [index] : [],
+  );
+}
+
 /**
  * Finds the submitted prompt in a conversation. Returns the index of the first line after it, or
- * undefined when the conversation does not show it.
+ * undefined when the conversation does not show it. In the first turn, the first occurrence counts,
+ * because the agent can repeat the prompt in its output. In a later turn, the last one counts, because
+ * an earlier turn can have the same prompt.
  */
-export function endOfPrompt(lines: readonly string[], prompt: string, sign: string): number | undefined {
+export function endOfPrompt(
+  lines: readonly string[],
+  prompt: string,
+  sign: string,
+  occurrence: "first" | "last" = "first",
+): number | undefined {
   const letters = lettersOf(prompt);
-  // The first one counts, because the agent can repeat the prompt in its output.
-  const start = lines.findIndex((line) => line.startsWith(sign) && letters.includes(lettersOf(line)));
+  const start = startsOfPrompt(lines, prompt, sign).at(occurrence === "first" ? 0 : -1) ?? -1;
   // The start of a long prompt can have left the screen. Then the screen begins with the rest of it.
   let end: number | undefined;
   let position = 0;

@@ -92,6 +92,11 @@ export const claudeProfile: AgentProfile = {
   terminal: {
     promptSign: "❯",
     isReady: (lines) => findInput(lines) !== undefined,
+    // In the status line, so a reply with these words does not count.
+    isBusy: (lines) => {
+      const input = findInput(lines);
+      return input !== undefined && lines.slice(input).some((line) => line.includes("esc to interrupt"));
+    },
     findInput,
     collapsedPaste: /\[Pasted text #\d+[^\]]*\]/,
     findPermission,

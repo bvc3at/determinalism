@@ -21,12 +21,21 @@ writeFileSync("pid.json", JSON.stringify(process.pid));
 
 // The banner has the words that the tests also expect as new output.
 const conversation = ["  Scripted TUI. An earlier session ended with ALL-DONE."];
+/** What the agent sends to the model again in every request. */
+const history = [];
+let turn = 0;
+let isBusy = false;
 let input = "";
 let status = "  ? for shortcuts";
 let question;
 
 function draw() {
   const lines = [...conversation, ""];
+  if (isBusy && !question) {
+    const progress = "• Working (0s • esc to interrupt)";
+    const { columns } = process.stdout;
+    lines.push(progress.length > columns ? `${progress.slice(0, columns - 1)}…` : progress, "");
+  }
   if (question) lines.push(...question);
   else
     lines.push(
@@ -57,14 +66,18 @@ const user = (content) => ({ role: "user", content });
 let answer;
 
 async function submit(prompt) {
-  if (mode === "ignores-enter") return;
+  turn += 1;
+  if (mode === "ignores-enter" || (mode === "ignores-second-enter" && turn > 1)) return;
   input = "";
+  // Real agents add a message to the turn that still runs.
+  if (isBusy) writeFileSync("steered.txt", prompt);
   // The echo arrives later than the empty input area, and it is wrapped by the terminal width.
   draw();
   await delay(150);
   conversation.push("", ...`› ${prompt}`.split("\n").map((line, i) => (i === 0 ? line : `  ${line}`)));
+  isBusy = true;
   draw();
-  if (mode === "crashes") process.exit(7);
+  if (mode === "crashes" || (mode === "crashes-later" && turn > 1)) process.exit(7);
   const title = `Generate a concise, single-line task title.\n\nUser prompt:\n${prompt}`;
   const nameSession = async () => {
     const [item] = await send([user(title)], []);
@@ -73,7 +86,32 @@ async function submit(prompt) {
   // Real agents do not wait for the title, so it can arrive while a question is open.
   if (mode === "late-title") delay(600).then(nameSession).then(draw);
   else await nameSession();
-  const [call] = (await send([user(prompt)])).filter(({ type }) => type === "function_call");
+  if (mode === "forgets") history.length = 0;
+  // The first request of the conversation once more, as after a lost connection.
+  if (mode === "replays" && turn > 1) await send(history.slice(0, 1));
+  history.push(user(prompt));
+  for (;;) {
+    const answered = await send(history);
+    const call = answered.find(({ type }) => type === "function_call");
+    if (!call) {
+      const [message] = answered.filter(({ type }) => type === "message");
+      history.push(message);
+      if (mode !== "instant") await delay(150);
+      conversation.push("", `• ${message.content[0].text}`);
+      draw();
+      if (mode === "finishes-late") await delay(600);
+      isBusy = false;
+      draw();
+      return;
+    }
+    const output = await run(call);
+    if (output === undefined) return;
+    history.push(call, { type: "function_call_output", call_id: call.call_id, output });
+  }
+}
+
+/** Runs a call of the model. Returns its result, or undefined when the turn ends here. */
+async function run(call) {
   const { cmd } = JSON.parse(call.arguments);
   if (config.includes('"on-request"')) {
     question = [
@@ -93,26 +131,19 @@ async function submit(prompt) {
     answer = undefined;
     if (!approved) {
       conversation.push("", "■ Conversation interrupted");
+      isBusy = false;
       draw();
-      return;
+      return undefined;
     }
   }
   if (mode === "hangs") {
     conversation.push("• Running");
     draw();
-    return;
+    return undefined;
   }
   writeFileSync("ran.txt", cmd);
   const output = mode === "wrong-output" ? "nothing" : "PROOF";
-  const result = {
-    type: "function_call_output",
-    call_id: call.call_id,
-    output: `Process exited with code 0\nOutput:\n${output}`,
-  };
-  const [message] = (await send([user(prompt), call, result])).filter(({ type }) => type === "message");
-  await delay(150);
-  conversation.push("", `• ${message.content[0].text}`);
-  draw();
+  return `Process exited with code 0\nOutput:\n${output}`;
 }
 
 /** The text of a bracketed paste. Undefined for other input. */
@@ -133,6 +164,7 @@ function receive(data) {
     if (mode !== "ignores-quit") process.exit(0);
   } else if (data === "\r" && input !== "") {
     submit(input).catch((error) => {
+      isBusy = false;
       conversation.push("", `■ ${error.message}`);
       draw();
     });

@@ -9,7 +9,7 @@ import { describe, type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { claude, codex, reply, SetupError, scenario, shell } from "determinalism";
+import { claude, codex, conversation, reply, SetupError, scenario, shell, turn } from "determinalism";
 import {
   openTerminal,
   ScreenError,
@@ -431,6 +431,193 @@ describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
     await terminal.expect("ALL-DONE");
     await terminal.finish();
   });
+
+  /** Steps that were served, as "turn.step". */
+  const served = (terminal: Terminal) =>
+    terminal
+      .journal()
+      .flatMap(({ outcome }) => (outcome.kind === "step" ? `${outcome.turn}.${outcome.step}` : []));
+
+  // In 12 rows, each turn pushes the one before out of the screen, so the screen always looks the same.
+  const sizes: [string, number][] = [
+    ["correct", 40],
+    ["correct", 12],
+    ["instant", 40],
+    ["instant", 12],
+  ];
+  for (const [mode, rows] of sizes) {
+    test(`equal turns lead to new output each time, mode "${mode}", ${rows} rows`, async (t) => {
+      const terminal = await open(t, mode, { model: conversation(model, model, model), rows });
+      const expected: string[] = [];
+      for (const turn of [1, 2, 3]) {
+        await terminal.send("Go");
+        await terminal.expect("ALL-DONE");
+        expected.push(`${turn}.1`, `${turn}.2`);
+        // An answer of an earlier turn on the screen would be found before the model served this one.
+        assert.deepEqual(served(terminal), expected);
+      }
+      const { journal } = await terminal.finish();
+      assert.deepEqual(
+        journal.flatMap(({ toolResults }) => toolResults.map(({ callId }) => callId)),
+        ["call_det_1", "call_det_2_1", "call_det_3_1"],
+      );
+      // The agent asked for a title in every turn, and that started no turn.
+      assert.equal(journal.filter(({ outcome }) => outcome.kind === "background").length, 3);
+      await assert.rejects(terminal.send("Go"), /the model has no turn after turn 3/);
+    });
+  }
+
+  // A long prompt pushes the turn before out of the screen, until the agent clears its input area.
+  const prompts: [string, number][] = [
+    ["Go\nline2\nline3\nline4\nline5", 12],
+    ["Go", 12],
+    ["Go", 40],
+  ];
+  for (const mode of ["correct", "instant"]) {
+    for (const [prompt, rows] of prompts) {
+      const lines = prompt.split("\n").length;
+      test(`an equal prompt hides the output before it, mode "${mode}", ${rows} rows, prompt lines: ${lines}`, async (t) => {
+        const say = (text: string) => turn(shell("printf PROOF", { expect: "PROOF" }), reply(text));
+        const terminal = await open(t, mode, { model: conversation(say("OLD"), say("NEW")), rows });
+        await terminal.send(prompt);
+        await terminal.expect("OLD");
+        await terminal.send(prompt);
+        await screenError(terminal.expect("OLD", { timeoutMs: 1_000 }));
+        await terminal.expect("NEW");
+        await terminal.finish();
+      });
+    }
+  }
+
+  test("the prompt of an earlier turn is not the submitted one", async (t) => {
+    const terminal = await open(t, "ignores-second-enter", { model: conversation(model, model) });
+    await terminal.send("Go");
+    await terminal.expect("ALL-DONE");
+    const error = await screenError(terminal.send("Go", { timeoutMs: 2_000 }));
+    assert.match(error.message, /^The agent did not show the prompt in the conversation within 2000 ms/);
+    assert.deepEqual(served(terminal), ["1.1", "1.2"]);
+  });
+
+  // In 30 columns, the agent has no room for its whole progress line.
+  for (const cols of [120, 30]) {
+    test(`a prompt waits until the agent finished the turn before, ${cols} columns`, async (t) => {
+      // This agent shows its reply some time before its turn ends.
+      const terminal = await open(t, "finishes-late", { model: conversation(model, model), cols });
+      await terminal.send("Go");
+      await terminal.expect("ALL-DONE");
+      await terminal.send("Go on");
+      await terminal.expect("ALL-DONE");
+      await terminal.finish();
+      assert.equal(existsSync(join(terminal.artifacts.workspace, "steered.txt")), false);
+    });
+  }
+
+  test("a reply that looks like progress does not block the next prompt", async (t) => {
+    const say = turn(shell("printf PROOF"), reply("Elapsed time (12s • escape sequences enabled)"));
+    const terminal = await open(t, "correct", { model: conversation(say, say) });
+    for (const prompt of ["Go", "Go on"]) {
+      await terminal.send(prompt, { timeoutMs: 5_000 });
+      await terminal.expect("escape sequences enabled");
+    }
+    await terminal.finish();
+  });
+
+  test("prompts that follow each other directly do not mix", async (t) => {
+    const terminal = await open(t, "correct", { model: conversation(model, model) });
+    await terminal.send("Go");
+    await terminal.send("Go on");
+    assert.deepEqual(served(terminal).slice(0, 2), ["1.1", "1.2"]);
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+    assert.equal(existsSync(join(terminal.artifacts.workspace, "steered.txt")), false);
+  });
+
+  test("only one of two simultaneous prompts is entered in a later turn", async (t) => {
+    const terminal = await open(t, "correct", { model: conversation(model, model, model) });
+    await terminal.send("Go");
+    const sent = await Promise.allSettled([terminal.send("Go on"), terminal.send("Go on")]);
+    assert.deepEqual(sent.map(({ status }) => status).sort(), ["fulfilled", "rejected"]);
+    await terminal.expect("ALL-DONE");
+    // The rejected prompt did not use up a turn.
+    await terminal.send("Go on");
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+  });
+
+  const repeated =
+    /Request 5 was rejected: turn 1, step 1 was already served\. A request for turn 2 has the turns before it/;
+  const broken: [string, string, RegExp, string][] = [
+    ["replays", "Go", repeated, "duplicate-step"],
+    ["replays", "Continue", repeated, "duplicate-step"],
+    // Without the history, a repeated prompt cannot be told from a repeated request.
+    ["forgets", "Go", repeated, "duplicate-step"],
+    [
+      "forgets",
+      "Continue",
+      /Request 5 was rejected: it does not continue the conversation\. Earlier model outputs: none\./,
+      "unexpected-request",
+    ],
+  ];
+  for (const [mode, prompt, message, code] of broken) {
+    test(`an agent in mode "${mode}" does not start the next turn with "${prompt}"`, async (t) => {
+      const terminal = await open(t, mode, { model: conversation(model, model) });
+      await terminal.send("Go");
+      await terminal.expect("ALL-DONE");
+      await terminal.send(prompt);
+      await terminal.expect("model error 400");
+      const error = await screenError(terminal.expect("ALL-DONE", { timeoutMs: 100 }));
+      assert.match(error.message, message);
+      assert.deepEqual(served(terminal), ["1.1", "1.2"]);
+      const { artifacts, issues } = await terminal.close();
+      assert.deepEqual(codes(issues), [code, "missing-step", "missing-step"]);
+      const saved = JSON.parse(readFileSync(artifacts.journal, "utf8"));
+      assert.deepEqual(saved[4].issue, issues[0]);
+    });
+  }
+
+  test("an agent that ends in a later turn fails the wait and the session", async (t) => {
+    const terminal = await open(t, "crashes-later", { model: conversation(model, model) });
+    await terminal.send("Go");
+    await terminal.expect("ALL-DONE");
+    const error = await screenError(
+      terminal.send("Go").then(() => terminal.expect("ALL-DONE", { timeoutMs: 5_000 })),
+    );
+    assert.match(error.message, /^The agent ended with exit code 7 before it could show/);
+    const { issues } = await terminal.close();
+    assert.deepEqual(codes(issues), ["exit", "missing-step", "missing-step"]);
+    assert.match(issues[1]!.message, /^Turn 2, step 1 \(shell\) was never served\.$/);
+  });
+
+  test("each turn asks for its own permission", async (t) => {
+    const terminal = await open(t, "correct", {
+      model: conversation(model, model, model),
+      permissions: "ask",
+    });
+    for (const turn of [1, 2]) {
+      await terminal.send("Go");
+      await terminal.approve();
+      await terminal.expect("ALL-DONE");
+      assert.equal(served(terminal).length, turn * 2);
+    }
+    await terminal.send("Go");
+    await terminal.deny();
+    await terminal.expect("Conversation interrupted");
+    const { issues } = await terminal.close();
+    assert.deepEqual(codes(issues), ["missing-step"]);
+  });
+
+  test("a denied turn has no reply, so no prompt can follow it", async (t) => {
+    const terminal = await open(t, "correct", {
+      model: conversation(model, model),
+      permissions: "ask",
+    });
+    await terminal.send("Go");
+    await terminal.deny();
+    const error = await screenError(terminal.send("Go on", { timeoutMs: 1_000 }));
+    assert.match(error.message, /^The agent did not finish turn 1 within 1000 ms\./);
+    const { issues } = await terminal.close();
+    assert.deepEqual(codes(issues), ["missing-step", "missing-step", "missing-step"]);
+  });
 });
 
 test("setup errors leave nothing behind", async (t) => {
@@ -442,6 +629,7 @@ test("setup errors leave nothing behind", async (t) => {
     [{ permissions: "Ask" as never }, /"permissions" must be "scenario" or "ask"/],
     [{ binary: "determinalism-no-such-agent" }, /Cannot find the executable/],
     [{ env: { HOME: "/" } }, /"env" cannot replace HOME/],
+    [{ model: { turns: [] } }, /A conversation needs at least one turn/],
   ];
   for (const [extra, message] of cases) {
     await assert.rejects(openTerminal(codex, { model, binary, artifactsDir, ...extra }), (error) => {

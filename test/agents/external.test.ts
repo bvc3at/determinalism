@@ -9,7 +9,20 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { describe, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { claude, codex, reply, type Scenario, SessionError, scenario, shell } from "determinalism";
+import {
+  type Agent,
+  claude,
+  codex,
+  conversation,
+  type Model,
+  reply,
+  type Scenario,
+  SessionError,
+  scenario,
+  shell,
+  turn,
+} from "determinalism";
+import { TmuxOwner } from "../support/tmux-owner.ts";
 
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 const owner = fileURLToPath(new URL("../support/tmux-owner.sh", import.meta.url));
@@ -65,6 +78,18 @@ sleep ${lingerSeconds}
   const stderr = await text(child.stderr);
   const read = (name: string) => readFileSync(join(dir, "out", name), "utf8");
   return { code: await closed, stderr, read, report: JSON.parse(read("report.json")) };
+}
+
+/** A session whose agent runs in the terminal of a TypeScript program. */
+async function openOwned(t: TestContext, agent: Agent, model: Model, prompt: string) {
+  const session = await agent.open({ model, prompt });
+  const owner = new TmuxOwner(session);
+  t.after(async () => {
+    await owner.stop();
+    await session.close();
+    await rm(session.artifacts.dir, { recursive: true, force: true });
+  });
+  return { session, owner };
 }
 
 describe("real agents with an external owner", { concurrency: 4, timeout: 90_000 }, () => {
@@ -138,6 +163,39 @@ describe("real agents with an external owner", { concurrency: 4, timeout: 90_000
         readFileSync(join(result.artifacts.workspace, "proof.txt"), "utf8"),
         "EXTERNAL-PROOF",
       );
+    });
+
+    test(`a TypeScript program sends equal messages to one ${name} TUI`, async (t) => {
+      const count = turn(shell("echo run >> runs.txt; grep -c run runs.txt"), reply("COUNTED"));
+      const prompt = "Count the runs";
+      const { session, owner } = await openOwned(t, agent, conversation(count, count, count), prompt);
+      await owner.start(ready);
+      await owner.ask(prompt);
+      for (const _ of [2, 3]) {
+        session.expectPrompt(prompt);
+        await owner.ask(prompt);
+      }
+      assert.match(await owner.screen(), /COUNTED/);
+      await owner.stop();
+      const { artifacts, journal } = await session.finish();
+      const outputs = journal.flatMap(({ toolResults }) => toolResults.map(({ output }) => output));
+      assert.deepEqual(
+        outputs.map((output) => output.trim().split("\n").at(-1)),
+        ["1", "2", "3"],
+      );
+      assert.equal(readFileSync(join(artifacts.workspace, "runs.txt"), "utf8"), "run\n".repeat(3));
+      assert.equal(artifacts.transcripts.length, 1);
+    });
+
+    test(`a message that nobody announced starts no turn of ${name}`, async (t) => {
+      const say = turn(reply("SAID"));
+      const { session, owner } = await openOwned(t, agent, conversation(say, say), "Say it");
+      await owner.start(ready);
+      await owner.ask("Say it");
+      await assert.rejects(owner.ask("Say it"), /The model rejected/);
+      await owner.stop();
+      const { issues } = await session.close();
+      assert.match(issues[0]!.message, /no prompt was sent for turn 2 \(waiting for turn 2, step 1\)/);
     });
   }
 

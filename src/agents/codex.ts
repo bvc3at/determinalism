@@ -105,6 +105,7 @@ export const codexProfile: AgentProfile = {
     // The shortcuts appear earlier. The model is shown only when the session can take a prompt.
     isReady: (lines) =>
       findInput(lines) !== undefined && lines.some((line) => /^ *determinalism \w+ · /.test(line)),
+    isBusy,
     findInput,
     collapsedPaste: /\[Pasted Content \d+ chars\]/,
     findPermission,
@@ -129,6 +130,27 @@ function findInput(lines: readonly string[]): number | undefined {
   if (findPermission(lines.join("\n")) !== undefined) return undefined;
   const index = lines.findLastIndex((line) => line.startsWith("›"));
   return index === -1 ? undefined : index;
+}
+
+/**
+ * Codex shows its progress directly above the input area, or for a moment in the status line. A reply with
+ * these words is further up or has no time.
+ */
+function isBusy(lines: readonly string[]): boolean {
+  const input = findInput(lines);
+  if (input === undefined) return false;
+  const above = lines.slice(0, input);
+  const last = above.findLastIndex((line) => line !== "");
+  const rows = above.slice(above.lastIndexOf("", last) + 1, last + 1);
+  return rows.some(isProgress) || lines.slice(input).some((line) => line.includes("esc to interrupt"));
+}
+
+/** For example "• Working (3s • esc to interrupt)". In a narrow terminal, Codex ends the row early with "…". */
+function isProgress(line: string): boolean {
+  const label = " • esc to interrupt)";
+  const end = /^\S \w.*\(.*\d+s( • .*)$/.exec(line)?.[1];
+  if (end === undefined) return false;
+  return end.startsWith(label) || (end.endsWith("…") && label.startsWith(end.slice(0, -1)));
 }
 
 /**

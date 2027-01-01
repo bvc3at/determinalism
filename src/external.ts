@@ -49,6 +49,12 @@ export interface Session {
   /** The requests so far, each with the step or rule that answered it. */
   journal(): JournalRecord[];
   /**
+   * Sets the message that starts the next turn of a conversation. The `prompt` option covers the first
+   * turn. Call this after the model served the reply of the turn before, and before you send the
+   * message to the agent.
+   */
+  expectPrompt(prompt: string): void;
+  /**
    * Ends the session like `close()` and checks the result. Stop the agent first.
    *
    * @throws {SessionError} when a check failed. The error carries the complete result.
@@ -155,6 +161,11 @@ export async function openExternal(
     artifacts,
     // A copy, because the final verification reads the original records again.
     journal: () => structuredClone(server.verify().journal),
+    expectPrompt: (prompt) => {
+      checkPrompt(prompt);
+      if (settled) throw new Error("The session has already ended.");
+      server.expectPrompt(prompt);
+    },
     finish: async () => {
       const result = await settle();
       if (result.issues.length > 0) {

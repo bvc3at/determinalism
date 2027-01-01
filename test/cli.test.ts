@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { describe, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { reply, type SessionResult, scenario, shell } from "determinalism";
+import { conversation, reply, type SessionResult, scenario, shell } from "determinalism";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const binary = fileURLToPath(new URL("support/scripted-agent.mjs", import.meta.url));
@@ -401,6 +401,11 @@ describe("determinalism with", { concurrency: 4, timeout: 60_000 }, () => {
       ["--scenario", "broken.json"],
       /Step 1 \(shell\): "command" must be a string, not 7\./,
     ],
+    [
+      "a conversation",
+      ["--scenario", "conversation.json"],
+      /The file has a conversation, but `determinalism with` plays one turn\./,
+    ],
     ["an unknown agent", ["--agent", "toString"], /--agent must be one of codex, claude/],
     [
       "a missing agent CLI",
@@ -418,6 +423,7 @@ describe("determinalism with", { concurrency: 4, timeout: 60_000 }, () => {
         join(dir, "broken.json"),
         '{"steps":[{"type":"shell","command":7},{"type":"reply","text":"DONE"}]}',
       );
+      writeFileSync(join(dir, "conversation.json"), JSON.stringify(conversation(model, model)));
       const { code, stdout, stderr } = await run("echo started; touch started.txt", options);
       assert.equal(code, 2);
       assert.equal(stdout, "");

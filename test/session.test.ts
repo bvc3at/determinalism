@@ -14,6 +14,7 @@ import {
   type AgentSession,
   claude,
   codex,
+  conversation,
   type OpenOptions,
   reply,
   type Session,
@@ -21,6 +22,7 @@ import {
   SetupError,
   scenario,
   shell,
+  turn,
   write,
 } from "determinalism";
 
@@ -250,6 +252,54 @@ describe("sessions for an external owner", { concurrency: 4, timeout: 60_000 }, 
       assert.match(replies[1]!, /DONE/);
       assert.deepEqual((await session.finish()).issues, []);
     }
+  });
+
+  test("the owner announces the prompt of every turn after the first one", async (t) => {
+    const again = turn(shell("printf PROOF", { expect: "PROOF" }), reply("DONE"));
+    // The JSON form of a conversation works like the original.
+    const model = JSON.parse(JSON.stringify(conversation(again, again)));
+    const session = track(t, await codex.openModel({ model, prompt: "Go" }));
+    const history: object[] = [];
+    /** Plays one turn as Codex would. */
+    const play = async (callId: string, prompt: string) => {
+      const message = { ...user, content: prompt };
+      const input = [
+        message,
+        ...codexRequests[1]!.input.slice(1).map((item) => ({ ...item, call_id: callId })),
+      ];
+      for (const items of [[message], input]) {
+        const response = await fetch(`${session.modelUrl}/v1/responses`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${session.apiKey}` },
+          body: JSON.stringify({ ...codexRequests[0], input: [...history, ...items] }),
+        });
+        assert.equal(response.status, 200, await response.text());
+      }
+      history.push(...input, { role: "assistant", content: "DONE" });
+    };
+
+    assert.throws(() => session.expectPrompt("Go"), /before it served turn 1, step 1 \(shell\)/);
+    await play("call_det_1", "Go");
+    assert.throws(() => session.expectPrompt(" "), SetupError);
+    session.expectPrompt("Continue");
+    await play("call_det_2_1", "Continue");
+    assert.throws(() => session.expectPrompt("Go"), /no turn after turn 2/);
+    const { artifacts } = await session.finish();
+    assert.throws(() => session.expectPrompt("Go"), /already ended/);
+
+    const events = readFileSync(artifacts.events, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).outcome);
+    assert.deepEqual(
+      events.map(({ turn, step }) => [turn, step]),
+      [
+        [1, 1],
+        [1, 2],
+        [2, 1],
+        [2, 2],
+      ],
+    );
   });
 
   test("the permissions option of a terminal has no effect on another session", async (t) => {

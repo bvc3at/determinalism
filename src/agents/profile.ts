@@ -77,6 +77,8 @@ export interface TerminalProfile {
   promptSign: string;
   /** The agent accepts a prompt. */
   isReady(lines: readonly string[]): boolean;
+  /** The agent works on a turn. It can show its input area at the same time. */
+  isBusy(lines: readonly string[]): boolean;
   /** Index of the first line of the input area. Undefined while there is none, as during a dialog. */
   findInput(lines: readonly string[]): number | undefined;
   /** What the input area shows instead of a long pasted prompt. */

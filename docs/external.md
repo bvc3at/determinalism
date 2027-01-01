@@ -27,7 +27,8 @@ try {
 ```
 
 `open()` starts no agent, except for reading its version. It takes the options of `run()` without
-`timeoutMs`. `prompt` is the message that the library waits for. Nothing sends it for you.
+`timeoutMs`. `model` can also be a [conversation](#several-turns). `prompt` is the message that the library
+waits for. Nothing sends it for you.
 
 | Member | Meaning |
 | --- | --- |
@@ -35,6 +36,7 @@ try {
 | `workspace`, `version` | The directory of the agent, and the output of its `--version` |
 | `modelUrl`, `apiKey` | Address of the model server on `127.0.0.1`, and the dummy key for it |
 | `journal()` | The requests so far. `outcome` tells which step answered each one |
+| `expectPrompt(prompt)` | Announces the message of the next turn. See [Several turns](#several-turns) |
 | `artifacts` | Paths of the saved files. `artifacts.events` is written during the session |
 | `finish()` | Checks the exchange, saves the files and cleans up. Throws a `SessionError` with a `result` when a check failed |
 | `close()` | Does the same without throwing for a failed check. Safe in `finally`, also after `finish()` |
@@ -42,6 +44,28 @@ try {
 Use `env` as the whole environment. Merging it with `process.env` undoes the isolation. Add `TERM` when
 the agent runs in a terminal that does not set it. The model server runs in your process, so a call that
 blocks it, such as `spawnSync()`, also blocks the agent.
+
+### Several turns
+
+`model` can be a [conversation](scenarios.md#conversations). The `prompt` option is the message of the first
+turn. Before your program sends another message to the agent, announce it with `expectPrompt()`:
+
+```ts
+import { claude, conversation, reply, turn } from "determinalism";
+
+const model = conversation(turn(reply("FIRST")), turn(reply("SECOND")));
+const session = await claude.open({ model, prompt: "Say something" });
+// Start the agent, send "Say something", and wait for FIRST and until the agent is idle.
+session.expectPrompt("Say more");
+// Now send "Say more" to the same agent, and wait for SECOND.
+```
+
+The model rejects a message that was not announced. `expectPrompt()` throws when the model has not answered the
+turn before, or when it has no turn left. The agent must continue the same conversation, because the model
+[checks the history](scenarios.md#conversations). `openModel()` works in the same way.
+
+Your program decides when the agent is idle. `expectPrompt()` only announces the message. An agent that still
+works can add the message to the current turn.
 
 ## Model only
 
@@ -55,7 +79,8 @@ address and the key are `$DETERMINALISM_MODEL_URL` and `$DETERMINALISM_API_KEY`.
 
 ## From the command line
 
-Save the JSON form of the same scenario as `moon.json`. This is the output of `JSON.stringify(model)`.
+Save the JSON form of the same scenario as `moon.json`. This is the output of `JSON.stringify(model)`. The
+command plays one turn, so it does not accept a conversation.
 
 ```json
 {

@@ -12,7 +12,8 @@ model does. The server plays it to the agent and checks every request. The profi
 3. Start the model server on `127.0.0.1`. The scenario becomes a plan of native tool calls.
 4. Let the profile write the agent configuration and return the launch parameters.
 5. Read the version of the agent and start it in its own process group.
-6. For each request, the server parses the body, compares it with the next step, and serves or rejects it.
+6. For each request, the server parses the body and asks the conversation for the step that answers it. It
+   serves this step or rejects the request.
 7. After the exit or the timeout, stop every process that belongs to the run.
 8. Compare the journal with the plan, check the exit and the final message, and save the artifacts.
 9. Delete the sandbox, write `report.json`, and return the result or throw a `RunError`.
@@ -33,20 +34,34 @@ The [terminal driver](terminal.md) owns the process and connects its input and s
 `send()` registers the expected prompt with the model before typing it. The profile handles readiness,
 prompt echo and permission dialogs. The model still verifies tool calls by ID.
 
+## Run, conversation and launch
+
+Three parts have their own state, because they do not have the same lifetime:
+
+- **The run** has the sandbox, the server with its journal, and the artifacts. `src/session.ts` prepares and
+  removes them.
+- **The conversation** has the planned turns, the position in them, the announced prompts, and what the model
+  said so far. `src/conversation.ts` decides which request [starts the next
+  turn](decisions/0006-history-proves-a-new-turn.md).
+- **The launch** is one agent process with its terminal, screen and recording. `src/launch.ts` starts and ends
+  it. With an external owner, the library does not know it.
+
 ## Modules
 
 | Module | Responsibility |
 | --- | --- |
 | `src/index.ts`, `src/agent.ts` | Main entry point and the agent objects shared with the terminal driver |
-| `src/terminal.ts` | Optional `determinalism/terminal` entry point, PTY lifecycle, waits and recordings |
+| `src/terminal.ts` | Optional `determinalism/terminal` entry point: prompts, waits, permissions and the time limit |
+| `src/launch.ts` | One agent process in a terminal: its start, screen, recording and end |
 | `src/launcher.ts` | Replaces the terminal child with the agent using the isolated environment |
 | `src/screen.ts` | Finds the submitted prompt and matches visible output across line wraps |
-| `src/scenario.ts` | Step types, constructors, and validation. Plain data only |
+| `src/scenario.ts` | Step types, turns, constructors, and validation. Plain data only |
+| `src/conversation.ts` | The state of one conversation: matches requests to steps and explains mismatches |
 | `src/session.ts` | Shared setup, model verification, evidence and cleanup |
 | `src/run.ts` | Headless process, exit status and final reply |
 | `src/external.ts` | Launch parameters, live events and cleanup checks for externally owned agents |
 | `src/cli.ts` | The `determinalism with` command and the lifetime of its child process |
-| `src/model.ts` | The model server: matches requests to steps, keeps the journal, and explains mismatches |
+| `src/model.ts` | The model server: answers requests, keeps the journal, and reports issues |
 | `src/wire.ts` | Parses the bodies of the OpenAI Responses and Anthropic Messages protocols into one shape |
 | `src/agents/profile.ts` | The interface of an agent profile |
 | `src/agents/*.ts` | One profile per CLI: configuration, arguments, native tools, transcripts |

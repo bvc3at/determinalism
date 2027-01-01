@@ -11,7 +11,7 @@ import {
 } from "./model.ts";
 import { readVersion, resolveExecutable } from "./process.ts";
 import { createSandbox, discardSandbox, type Sandbox } from "./sandbox.ts";
-import { type Scenario, scenario } from "./scenario.ts";
+import { copyModel, type Model } from "./scenario.ts";
 
 const API_KEY = "determinalism-dummy-key";
 /** Defaults that the caller may replace, because they do not isolate the run. */
@@ -21,9 +21,9 @@ const FORBIDDEN = new Set(["TMUX"]);
 
 /** What a session needs without an agent CLI. */
 export interface ModelSessionOptions {
-  /** What the model does. */
-  model: Scenario;
-  /** The user message for the agent. */
+  /** What the model does: a scenario for one turn, or a conversation. */
+  model: Model;
+  /** The user message for the agent. In a conversation, it starts the first turn. */
   prompt: string;
   /** Files to create in the workspace before the start, by relative path. */
   files?: Readonly<Record<string, string>>;
@@ -71,7 +71,6 @@ export interface Evidence {
 
 /** The part that every way of driving an agent shares: model, sandbox, profile, evidence, cleanup. */
 export interface Preparation {
-  model: Scenario;
   sandbox: Sandbox;
   server: ModelServer;
   /** The whole environment for the agent. */
@@ -112,8 +111,7 @@ export async function prepareSession(
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string")) {
     throw new SetupError('"args" must be a list of strings.');
   }
-  // `Scenario` is plain data, so the caller may have built it without scenario().
-  const model = scenario(options.model.steps);
+  const model = copyModel(options.model);
   const binary = options.withAgent ? await resolveExecutable(options.binary ?? profile.name) : undefined;
 
   const sandbox = await orSetupError("create the sandbox", createSandbox(options.files ?? {}));
@@ -130,7 +128,7 @@ export async function prepareSession(
     server = await orSetupError(
       "start the model server",
       startModel({
-        scenario: model,
+        model,
         profile,
         workspace: sandbox.workspace,
         prompt: options.prompt,
@@ -162,7 +160,7 @@ export async function prepareSession(
       "create the artifact directory",
       createArtifacts(options.artifactsDir),
     );
-    const prepared = { model, sandbox, server, env, agent, apiKey: API_KEY, artifacts };
+    const prepared = { sandbox, server, env, agent, apiKey: API_KEY, artifacts };
     return {
       ...prepared,
       conclude: (evidence = {}) => {
