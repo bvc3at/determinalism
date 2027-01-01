@@ -1,5 +1,5 @@
 import { appendFileSync, closeSync, constants, openSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { AgentProfile } from "./agents/profile.ts";
@@ -121,13 +121,25 @@ export async function openExternal(
   let events: string | undefined;
   const early: string[] = [];
   let eventsError: Error | undefined;
+  /** Only this session made the file, so it can remove it again. */
+  let ownsEvents = false;
+  const openEvents = (path: string) => {
+    try {
+      const file = openSync(path, APPEND | constants.O_EXCL);
+      ownsEvents = true;
+      return file;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      return openSync(path, APPEND);
+    }
+  };
   const saveEvent = (line: string) => {
     if (events === undefined) {
       early.push(line);
       return;
     }
     try {
-      const file = openSync(events, APPEND);
+      const file = openEvents(events);
       try {
         appendFileSync(file, line);
       } finally {
@@ -194,7 +206,12 @@ export async function openExternal(
     env,
     history: prepared.historyUntil(),
     settle,
-    discard: prepared.discard,
+    discard: async (error) => {
+      // A request of the version check can have an event. No other one can follow after the end of the server.
+      await server.stop().catch(() => undefined);
+      if (ownsEvents) await rm(artifacts.events, { force: true }).catch(() => undefined);
+      await prepared.discard(error);
+    },
   };
 }
 

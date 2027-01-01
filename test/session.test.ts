@@ -481,6 +481,93 @@ describe("sessions for an external owner", { concurrency: 4, timeout: 60_000 }, 
     assert.deepEqual([status, outcome], [0, { kind: "rejected" }]);
   });
 
+  /** Sends a part of a request, for whose rest the server waits. Returns the end of its connection. */
+  const startUpload = async (session: Session): Promise<{ closed: Promise<void> }> => {
+    const client = request(`${session.modelUrl}/v1/responses`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${session.apiKey}`,
+        "content-length": 100,
+        expect: "100-continue",
+      },
+    });
+    client.on("error", () => {});
+    const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+    client.flushHeaders();
+    await once(client, "continue");
+    client.write("{");
+    return { closed };
+  };
+
+  test("close() records a request whose body is not complete", async (t) => {
+    const session = track(t, await codex.openModel({ model, prompt: "Go" }));
+    const uploads = [await startUpload(session), await startUpload(session)];
+    const { issues, journal, artifacts } = await session.close();
+    await Promise.all(uploads.map(({ closed }) => closed));
+    const lost = [0, { kind: "rejected" }];
+    assert.deepEqual(
+      journal.map(({ status, outcome }) => [status, outcome]),
+      [lost, lost],
+    );
+    assert.deepEqual(
+      issues.map(({ code }) => code),
+      ["unexpected-request", "unexpected-request", "missing-step", "missing-step"],
+    );
+    const events = readFileSync(artifacts.events, "utf8").trim().split("\n");
+    assert.deepEqual(
+      events.map((line) => JSON.parse(line)).map(({ request, status }) => [request, status]),
+      [
+        [1, 0],
+        [2, 0],
+      ],
+    );
+    assert.equal(JSON.parse(readFileSync(artifacts.journal, "utf8")).length, 2);
+  });
+
+  test("close() reports the event of an incomplete request that it cannot save", async (t) => {
+    const session = track(t, await codex.openModel({ model, prompt: "Go" }));
+    const { closed } = await startUpload(session);
+    mkdirSync(session.artifacts.events);
+    const { issues } = await session.close();
+    await closed;
+    const message = issues.find(({ code }) => code === "artifacts")?.message;
+    assert.match(message ?? "", /^Could not save an event: /);
+  });
+
+  test("close() ends a held checkpoint and an incomplete request at once", async (t) => {
+    let enter = () => {};
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    const checkpoints = {
+      asked: () => {
+        enter();
+        return new Promise<void>(() => {});
+      },
+    };
+    const model = scenario([checkpoint("asked"), reply("DONE")]);
+    const session = track(t, await codex.openModel({ model, prompt: "Go", checkpoints }));
+    const held = assert.rejects(
+      fetch(`${session.modelUrl}/v1/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${session.apiKey}` },
+        body: JSON.stringify(codexRequests[0]),
+      }),
+      TypeError,
+    );
+    await entered;
+    const { closed } = await startUpload(session);
+    const started = performance.now();
+    const { issues, journal, artifacts } = await session.close();
+    assert.ok(performance.now() - started < 10_000);
+    await Promise.all([held, closed]);
+    assert.deepEqual(issues.map(({ code }) => code).sort(), [
+      "checkpoint",
+      "missing-step",
+      "unexpected-request",
+    ]);
+    assert.equal(journal.length, 2);
+    assert.equal(readFileSync(artifacts.events, "utf8").trim().split("\n").length, 2);
+  });
+
   test("a request during the version check is a normal event", async (t) => {
     const dir = await mkdtemp(join(tmpdir(), "determinalism-test-"));
     t.after(() => rm(dir, { recursive: true, force: true }));

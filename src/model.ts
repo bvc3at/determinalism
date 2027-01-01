@@ -150,6 +150,9 @@ interface Exchange {
   isReported: boolean;
 }
 
+/** Time for the requests to end after their connections. They need it only when AIMock misses the end of one. */
+const HANDLER_MS = 1_000;
+
 /** The end of a wait at a checkpoint. */
 interface Wait {
   /** The reason says why nobody needs the response any more. */
@@ -202,6 +205,8 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     return exchanges.get(id)!;
   };
   const waits = new Map<string, Wait>();
+  /** Requests that AIMock still works on. */
+  const handlers = new Map<string, Promise<void>>();
   let interruption: Error | undefined;
   let limit: { end: number; reason: string; timer: NodeJS.Timeout } | undefined;
   let failure: CheckpointFailure | undefined;
@@ -275,13 +280,13 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
   let entries = () => mock.getRequests();
   const verify = () => verifyJournal(conversation, profile, entries(), exchanges);
   let received = 0;
-  /** Reports the requests that have a response, or never get one. */
-  const reportEvents = () => {
+  /** Reports the requests that have a response, or never get one. That is sure for the `lost` ones. */
+  const reportEvents = (lost?: ReadonlySet<string>) => {
     if (!options.onEvent) return;
     const answered = new Set(entries().map(({ headers }) => headers[REQUEST_ID]));
     const { journal, issues } = verify();
     for (const [position, [id, exchange]] of [...exchanges].entries()) {
-      if (exchange.isReported || !(exchange.record || answered.has(id))) continue;
+      if (exchange.isReported || !(exchange.record || answered.has(id) || lost?.has(id))) continue;
       exchange.isReported = true;
       const { body, ...record } = journal[position]!;
       const issue = issues.find(({ request }) => request === position + 1);
@@ -322,7 +327,7 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
         const outcome = exchanges.get(id)?.decision?.outcome;
         if (outcome?.kind === "step" && outcome.action === "reply") conversation.completeTurn();
       });
-      mock
+      const handler = mock
         .requestHandler(request, response)
         .finally(() => {
           // AIMock sends no response when the client disconnects during the upload.
@@ -331,7 +336,9 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
         })
         .catch((error: unknown) => {
           response.destroy(error instanceof Error ? error : new Error(String(error)));
-        });
+        })
+        .finally(() => handlers.delete(id));
+      handlers.set(id, handler);
       return;
     }
     const outcome: Outcome = { kind: "rejected" };
@@ -384,8 +391,16 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
         server.closeAllConnections();
         await closed;
+        // A request whose connection just ended gets into the journal only when its handler ends.
+        let timer: NodeJS.Timeout | undefined;
+        const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, HANDLER_MS)));
+        await Promise.race([Promise.all(handlers.values()), late]);
+        clearTimeout(timer);
         const last = mock.getRequests();
         entries = () => last;
+        const lost = new Set(handlers.keys());
+        for (const id of lost) noteExchange(id);
+        reportEvents(lost);
         await mock.stop();
       })()),
   };

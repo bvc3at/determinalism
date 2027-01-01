@@ -466,4 +466,23 @@ describe("determinalism with", { concurrency: 4, timeout: 60_000 }, () => {
     assert.match(stderr, /Cannot start \.\/no such command: /);
     assert.deepEqual(await readdir(join(dir, "out dir")), []);
   });
+
+  test("a command that cannot start leaves no events of the version check", async (t) => {
+    const { dir, start, finish } = await caller(t);
+    const early = join(dir, "early agent.mjs");
+    const agent = `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+const config = readFileSync(process.env.CODEX_HOME + "/config.toml", "utf8");
+const url = /^base_url = "(.+)"$/m.exec(config)[1] + "/responses";
+const response = await fetch(url, { method: "POST", body: "{}" });
+writeFileSync(${JSON.stringify(join(dir, "asked.txt"))}, String(response.status));
+console.log("early-agent 1.0.0");
+`;
+    writeFileSync(early, agent, { mode: 0o755 });
+    const { code, stderr } = await finish(start("", ["--binary", early], ["./no such command"]));
+    assert.equal(code, 2);
+    assert.match(stderr, /Cannot start \.\/no such command: /);
+    assert.ok(existsSync(join(dir, "asked.txt")));
+    assert.deepEqual(await readdir(join(dir, "out dir")), []);
+  });
 });
