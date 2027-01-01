@@ -77,31 +77,69 @@ npx determinalism with --agent claude --scenario moon.json --prompt "Write the n
 set -eu
 : "${DETERMINALISM_WORKSPACE:?Start this script with determinalism}"
 : "${TMUX_TMPDIR:?A private tmux directory is required}"
-[ -z "${TMUX:-}" ] || exit 1
-finish() {
-  # kill-server can return while the agent is still running. Signal the pane's process group first.
-  agent=$(tmux display-message -p -t agent '#{pane_pid}' 2>/dev/null) || true
-  if [ -n "$agent" ]; then kill -HUP -- "-$agent" || true; fi
-  deadline=$((SECONDS + 8))
-  while [ "$SECONDS" -lt "$deadline" ] && tmux has-session 2>/dev/null; do sleep 0.1; done
-  tmux kill-server 2>/dev/null || true
+if [ -n "${TMUX:-}" ]; then echo "TMUX must not be set" >&2; exit 1; fi
+
+# A private directory exists, is not a link, belongs to this user and is closed to all others.
+is_private() {
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
+  case "$(ls -ld -- "$1")" in d???------*) return 0 ;; *) return 1 ;; esac
 }
+case "$TMUX_TMPDIR" in
+  /*[!/]) ;;
+  *) echo "TMUX_TMPDIR must be an absolute path without a slash at the end" >&2; exit 1 ;;
+esac
+if ! is_private "$TMUX_TMPDIR"; then echo "TMUX_TMPDIR is missing or not private" >&2; exit 1; fi
+socket=$(mktemp -d "$TMUX_TMPDIR/t-XXXXXX")/s || exit 1
+
+# Always name the socket. Otherwise tmux can choose your own server when the directory is missing.
+terminal() {
+  is_private "$TMUX_TMPDIR" && is_private "${socket%/*}" || return 1
+  tmux -f /dev/null -S "$socket" "$@"
+}
+finish() {
+  # kill-session can return while the agent is still running. Signal the pane's process group first.
+  agent=$(terminal display-message -p -t =agent: '#{pane_pid}' 2>/dev/null) || agent=
+  # Only a normal process ID is safe here, because 0 and 1 would reach other processes.
+  case "$agent" in
+    '' | 0* | 1 | *[!0-9]* | ??????????*) ;;
+    *) kill -HUP -- "-$agent" 2>/dev/null || true ;;
+  esac
+  deadline=$((SECONDS + 8))
+  while terminal has-session -t =agent 2>/dev/null; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      terminal kill-session -t =agent 2>/dev/null || true
+      break
+    fi
+    sleep 0.1
+  done
+}
+wait_for() {
+  for _ in $(seq 1 300); do
+    if terminal capture-pane -p -t =agent: | grep -qF -- "$1"; then return; fi
+    sleep 0.1
+  done
+  echo "Never found on the screen: $1" >&2
+  return 1
+}
+
 trap finish EXIT
-tmux -f /dev/null new-session -d -s agent -x 150 -y 45 \
-  -c "$DETERMINALISM_WORKSPACE" 'exec "$DETERMINALISM_COMMAND"'
-until tmux capture-pane -p | grep -q "for shortcuts"; do sleep 0.1; done
-tmux send-keys -l "$DETERMINALISM_PROMPT"
-until tmux capture-pane -p | grep -q "$DETERMINALISM_PROMPT"; do sleep 0.1; done
+terminal new-session -d -s agent -x 150 -y 45 \
+  -c "$DETERMINALISM_WORKSPACE" 'exec "$DETERMINALISM_COMMAND"' ||
+  { trap - EXIT; echo "tmux did not start" >&2; exit 1; }
+wait_for "for shortcuts"
+terminal send-keys -t =agent: -l "$DETERMINALISM_PROMPT"
+wait_for "$DETERMINALISM_PROMPT"
 sleep 0.5
-tmux send-keys Enter
-until tmux capture-pane -p | grep -q "DONE"; do sleep 0.1; done
+terminal send-keys -t =agent: Enter
+wait_for "DONE"
 ```
 
 - **Directories.** The command runs in your current directory, and relative paths in the options start
   there. The agent must run in `$DETERMINALISM_WORKSPACE`.
 - **Environment.** The command gets the isolated environment, not yours. Only `PATH` and `TERM` are
   passed on. Add a variable with `--env NAME=value`, or pass the current one with `--env NAME`.
-  `TMUX_TMPDIR` is private to the run, so a plain `tmux` does not reach your own server.
+  Use `tmux -S` with an absolute socket path inside `TMUX_TMPDIR` for every command, including cleanup.
+  After the session removes that directory, a plain `tmux` can reach your default server.
 - **Streams.** Standard input, output and error belong to the command. The tool writes only its result,
   to standard error.
 - **Live events.** `$DETERMINALISM_EVENTS` gets one JSON line per model request, before the agent

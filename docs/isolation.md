@@ -13,10 +13,14 @@ would run yourself.
 Each run gets a new home directory, XDG directories, workspace and model server on `127.0.0.1`. After
 the run, the library tries to stop leftover processes and delete the sandbox. See [Known limits](#known-limits).
 
-The profile trusts the temporary workspace and configures the agent to allow scripted tools. A private
-`TMUX_TMPDIR` keeps new tmux servers separate. Socket paths must be short, so the session needs a
-writable `/tmp` even if `TMPDIR` points elsewhere. In an [external session](external.md), stop the agent
-and its terminal before calling `finish()`.
+The profile trusts the temporary workspace and configures the agent to allow scripted tools. Each run
+gets a short, private directory for sockets in `/tmp`, even if `TMPDIR` points elsewhere. The session
+needs a writable `/tmp`.
+
+In an [external session](external.md), give every tmux command the same absolute socket path with
+`-S`. Choose a fresh path inside the private directory for each server. If `TMUX_TMPDIR` disappears,
+tmux can fall back to your default server. Stop the agent and its terminal before calling `finish()`
+or `close()`. Repeated cleanup must leave the terminal alone.
 
 ## Environment
 
