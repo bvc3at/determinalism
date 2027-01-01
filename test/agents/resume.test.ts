@@ -202,6 +202,8 @@ describe("real agents after a restart", { concurrency: 4, timeout: 120_000 }, ()
         issues.filter(({ request }) => request === undefined),
         [],
       );
+      // Claude Code adds this reply to a conversation that it was stopped in.
+      for (const { body } of journal) assert.ok(!JSON.stringify(body).includes("No response requested"));
       const steps = journal.filter(({ outcome }) => outcome.kind === "step");
       assert.deepEqual(
         steps.map(({ conversationId }) => conversationId),

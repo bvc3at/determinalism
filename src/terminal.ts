@@ -1019,6 +1019,7 @@ class AgentTerminal implements Terminal {
     const countResults = () =>
       this.#session.server.verify().journal.filter(({ toolResults }) => toolResults.length > 0).length;
     const before = countResults();
+    const isDenial = key === this.#profile.denyKey;
     let pressed = -Infinity;
     let gone: number | undefined;
     await this.#until(
@@ -1026,18 +1027,23 @@ class AgentTerminal implements Terminal {
       async (screen) => {
         // A new tool result proves that the agent went on, even when it already asks the same question again.
         // Other requests, such as one for a title, prove nothing.
-        if (countResults() > before) return true;
+        if (!isDenial && countResults() > before) return true;
+        const open = find(screen);
+        // A denied turn is over, so the agent is idle. While it works, it can show its question again.
+        const isTaken = isDenial
+          ? !open && this.#profile.isReady(screen.lines) && (await this.#isIdle(screen, limit))
+          : open !== question;
         const now = performance.now();
-        if (find(screen) !== question) {
+        if (isTaken) {
           gone ??= now;
           return now - gone > STABLE_MS;
         }
         gone = undefined;
         // The agents ignore keys for a moment after the question appears.
-        if (now - pressed > KEY_MS) {
+        if (open && now - pressed > KEY_MS) {
           pressed = now;
           // Before the key, because the agent can take it even when the driver does not confirm it in time.
-          if (key === this.#profile.denyKey) this.#deniedTurn = this.#turn;
+          if (isDenial) this.#deniedTurn = this.#turn;
           await this.#input(() => this.tui.press(key), limit);
         }
         return undefined;

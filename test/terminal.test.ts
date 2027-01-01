@@ -156,6 +156,19 @@ describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
     assert.equal(existsSync(join(terminal.artifacts.workspace, "ran.txt")), false);
   });
 
+  for (const mode of ["asks-again", "asks-again-later"]) {
+    test(`deny() is over only when the agent is idle and asks nothing, mode "${mode}"`, async (t) => {
+      const terminal = await open(t, mode, { permissions: "ask" });
+      await terminal.send("Go");
+      await terminal.deny();
+      assert.match(await terminal.screen(), /■ Conversation interrupted/);
+      await terminal.ready({ timeoutMs: 5_000 });
+      const { issues } = await terminal.close();
+      assert.deepEqual(codes(issues), ["missing-step"]);
+      assert.equal(existsSync(join(terminal.artifacts.workspace, "ran.txt")), false);
+    });
+  }
+
   test("a request for a title does not answer a question", async (t) => {
     const options: Partial<TerminalOptions> = { permissions: "ask" };
     const [granted, denied] = await Promise.all([

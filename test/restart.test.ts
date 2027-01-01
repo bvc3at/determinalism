@@ -137,7 +137,8 @@ function beforeList(t: TestContext, before: () => void | Promise<void>): void {
 const codes = ({ issues }: TerminalResult) => issues.map(({ code }) => code);
 const MISSING = ["missing-step", "missing-step"];
 
-describe("a restart that does not go well", { timeout: 300_000 }, () => {
+// The tests replace functions of the process, so they run one after the other, and that takes almost five minutes.
+describe("a restart that does not go well", { timeout: 600_000 }, () => {
   test("stop() ends at its own time limit, and the agent goes on", async (t) => {
     const terminal = await openAfterTurn(t, "ignores-quit");
     const started = performance.now();

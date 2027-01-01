@@ -212,6 +212,19 @@ async function run(call) {
     // Real agents ignore keys for a moment after the question appears.
     const listensAt = Date.now() + (mode === "late-title" ? 1_500 : 250);
     draw();
+    if (mode.startsWith("asks-again")) {
+      // The first key has no effect, except that the agent draws its question again.
+      await new Promise((resolve) => (answer = resolve));
+      const again = question.toSpliced(1, 0, "  Reason: Scripted command");
+      if (mode === "asks-again-later") {
+        question = undefined;
+        answer = () => {};
+        draw();
+        await delay(600);
+      }
+      question = again;
+      draw();
+    }
     const approved = await new Promise(
       (resolve) => (answer = (key) => Date.now() > listensAt && resolve(key === "\r")),
     );

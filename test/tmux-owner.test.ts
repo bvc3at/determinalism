@@ -97,14 +97,16 @@ function createFixture(t: TestContext) {
   const listStarts = () => listCommands().filter(({ name }) => name === "new-session");
 
   const env: Record<string, string> = { PATH: bin, TMUX_TMPDIR: directory };
-  const createOwner = (changes: Record<string, string> = {}) =>
+  const createOwner = (changes: Record<string, string> = {}, session: object = {}) =>
     new TmuxOwner({
+      history: { snapshot: async () => [] },
       launch: { command: "/no such agent", args: ["one"], cwd: root, env: { ...env, ...changes } },
       // The model answers as soon as the prompt was sent.
       journal: () =>
         listCommands().some(({ command }) => command.includes("Enter"))
           ? [{ outcome: { kind: "step", action: "reply" } }]
           : [],
+      ...session,
     } as unknown as AgentSession);
 
   /** Runs the shell script. `sleep` is the body of a function that replaces the real command. */
@@ -193,6 +195,52 @@ test("every command of a full run names the same private socket", async (t) => {
   );
   assert.deepEqual(signals, [[-4242, "SIGHUP"]]);
 });
+
+for (const kind of ["step", "rejected"]) {
+  test(`a prompt is answered only when the agent stays idle, outcome: ${kind}`, async (t) => {
+    const { createOwner, listCommands, root, write } = createFixture(t);
+    const transcript = join(root, "transcript.jsonl");
+    write("transcript.jsonl", "this request is not part of the scenario\n");
+    const idle = `ready\n› ${PROMPT}\ndone`;
+    // What each look at the journal after the answer finds: an idle agent, one at work, and another request.
+    const phases = ["idle", ...Array(5).fill("busy"), "idle", "request", ...Array(5).fill("busy")];
+    let isSaved = kind === "step";
+    let requests = 1;
+    const answer = { outcome: { kind, action: "reply" }, issue: { message: "WRONG" } };
+    const owner = createOwner(
+      {},
+      {
+        journal: () => {
+          if (!listCommands().some(({ command }) => command.includes("Enter"))) return [];
+          if (isSaved) {
+            const phase = phases.shift();
+            if (phase === "request") requests += 1;
+            write("screen", phase === "busy" ? `${idle}\nesc to interrupt` : idle);
+          }
+          return Array(requests).fill(answer);
+        },
+        history: {
+          snapshot: async ({ until }: { until?: (paths: string[]) => boolean } = {}) => {
+            if (!until) return [transcript];
+            // The same text of an earlier turn proves nothing.
+            assert.equal(until([transcript]), false);
+            write("transcript.jsonl", "this request is not part of the scenario\n".repeat(2));
+            assert.ok(until([transcript]));
+            isSaved = true;
+            return [transcript];
+          },
+        },
+      },
+    );
+    await owner.start("ready");
+    const asked = owner.ask(PROMPT);
+    if (kind === "step") await asked;
+    else await assert.rejects(asked, /^Error: The model rejected a request\. WRONG$/);
+    assert.ok(isSaved);
+    assert.deepEqual(phases, []);
+    await owner.stop();
+  });
+}
 
 test("a second stop runs nothing after the directory was removed", async (t) => {
   const { createOwner, directory, listNames, remove, signals } = createFixture(t);
