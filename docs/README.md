@@ -6,6 +6,7 @@ Start with [Getting started](getting-started.md), or read these pages on the
 ## Use
 
 - [Scenarios](scenarios.md): the steps of the model and what they expect from the agent.
+- [Checkpoints and history](checkpoints.md): look at the transcripts while the model waits.
 - [Runs](runs.md) covers headless runs, checks, errors and saved files.
 - [External sessions](external.md) explains how to start the agent from your own program or shell script.
 - [Command line](cli.md) lists the options, variables and exit codes of `determinalism with`.

@@ -59,12 +59,18 @@ try {
   await writeFile(
     join(project, "types.ts"),
     `import * as api from "${name}";
-import { codex, conversation, type Model, reply, type Session, shell, turn } from "${name}";
+import {
+  type Checkpoint, checkpoint, codex, conversation, type History, type Model, reply, type Session, shell, turn,
+} from "${name}";
 export const names: string[] = Object.keys(api);
 const again = turn(shell("ls"), reply("DONE"));
 export const model: Model = conversation(again, again);
 export const announce = (session: Session): void => session.expectPrompt("Again");
 export const run = () => codex.run({ model: again, prompt: "Go" });
+const held = turn(shell("ls"), checkpoint("listed"), reply("DONE"));
+const listed = async ({ history }: Checkpoint) => void (await history.snapshot({ until: (paths) => paths.length > 0 }));
+export const check = () => codex.run({ model: held, prompt: "Go", checkpoints: { listed } });
+export const copy = (history: History): Promise<string[]> => history.snapshot();
 // @ts-expect-error A headless run has one turn.
 export const wrong = () => codex.run({ model: conversation(again, again), prompt: "Go" });
 `,

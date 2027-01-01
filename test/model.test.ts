@@ -1,11 +1,14 @@
 // Drives the model server with synthetic requests, so every protocol violation is reproducible.
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { claudeProfile } from "../src/agents/claude.ts";
 import { codexProfile } from "../src/agents/codex.ts";
 import type { AgentProfile, BackgroundRule } from "../src/agents/profile.ts";
-import { startModel } from "../src/model.ts";
+import type { CheckpointWait } from "../src/conversation.ts";
+import { type ModelEvent, type ModelOptions, startModel } from "../src/model.ts";
 import {
+  checkpoint,
   conversation,
   type Model,
   read,
@@ -29,7 +32,7 @@ async function start(
   profile: AgentProfile,
   model: Model,
   background: BackgroundRule[] = [],
-  { prompt }: { prompt: string | undefined } = { prompt: PROMPT },
+  { prompt, ...options }: { prompt: string | undefined } & Partial<ModelOptions> = { prompt: PROMPT },
 ) {
   const server = await startModel({
     model,
@@ -38,6 +41,7 @@ async function start(
     prompt,
     apiKey: API_KEY,
     background,
+    ...options,
   });
   t.after(() => server.stop());
   const send = async (body: unknown, path = profile.endpoint, headers: Record<string, string> = {}) => {
@@ -912,4 +916,373 @@ test("a generated call ID cannot repeat one of the scenario", async () => {
     }),
     /^SetupError: Turn 2, step 1 \(shell\): call ID "call_det_2_1" is already used\.$/,
   );
+});
+
+/**
+ * A wait at a checkpoint that the test ends itself. A test that uses it needs a time limit, because a wait
+ * that is broken would block the whole suite.
+ */
+function barrier() {
+  let enter = () => {};
+  let release = () => {};
+  let fail = (_error: unknown) => {};
+  const entered = new Promise<void>((resolve) => (enter = resolve));
+  const released = new Promise<void>((resolve, reject) => {
+    release = resolve;
+    fail = reject;
+  });
+  // A test can end the wait after the model gave up on it.
+  released.catch(() => undefined);
+  let ended: Promise<Error> | undefined;
+  const positions: unknown[] = [];
+  const wait: CheckpointWait = async (position, end) => {
+    positions.push(position);
+    ended = end;
+    enter();
+    await released;
+  };
+  return { wait, entered, release, fail, positions, ended: () => ended! };
+}
+
+const HELD = turn(
+  checkpoint("asked"),
+  shell("printf OK", { expect: "OK" }),
+  checkpoint("ran"),
+  reply("DONE"),
+);
+
+for (const { profile, request, user, exchange, title } of dialects) {
+  const { name, callIdPrefix, rejectStatus } = profile;
+  const opening = request(user(PROMPT));
+  const closing = request(user(PROMPT), ...exchange(`${callIdPrefix}1`, "OK"));
+  const waitAt = (at: string, wait: CheckpointWait) => ({
+    prompt: PROMPT,
+    checkpoints: new Map([[at, wait]]),
+  });
+
+  for (const stream of [true, false]) {
+    for (const [at, held, content] of [
+      ["asked", opening, `${callIdPrefix}1`],
+      ["ran", closing, "DONE"],
+    ] as const) {
+      test(`${name}: nothing of the response passes the checkpoint "${at}", stream: ${stream}`, {
+        timeout: 30_000,
+      }, async (t) => {
+        const { wait, entered, release } = barrier();
+        const model = await start(t, profile, HELD, [], waitAt(at, wait));
+        if (at === "ran") await model.send(opening);
+        let hasResponse = false;
+        // fetch() resolves when the headers arrive, so this also notices a status without content.
+        const response = fetch(model.url + profile.endpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${API_KEY}` },
+          body: JSON.stringify({ ...held, stream }),
+        }).then((answer) => {
+          hasResponse = true;
+          return answer;
+        });
+        await entered;
+        // Other requests pass at the same time, and the held one still has not even a status.
+        for (let i = 0; i < 3; i += 1) {
+          assert.match((await model.send(title(PROMPT))).text, /Scripted session/);
+        }
+        assert.equal(hasResponse, false);
+        assert.equal(model.isTurnComplete(), false);
+        release();
+        const answer = await response;
+        const text = await answer.text();
+        assert.deepEqual([answer.status, text.includes(content)], [200, true]);
+      });
+    }
+  }
+
+  test(`${name}: a held request is in the journal, and its event follows with the response`, {
+    timeout: 30_000,
+  }, async (t) => {
+    const { wait, entered, release, positions } = barrier();
+    const events: ModelEvent[] = [];
+    const onEvent = (event: ModelEvent) => events.push(event);
+    const model = await start(t, profile, HELD, [], { ...waitAt("ran", wait), onEvent });
+    await model.send(opening);
+    const response = model.send(closing);
+    await entered;
+    await model.send(title(PROMPT));
+    const [, held, background] = model.verify().journal;
+    const outcome = { kind: "step", step: 2, action: "reply" };
+    assert.deepEqual([held?.status, held?.outcome], [0, outcome]);
+    assert.equal(held?.toolResults[0]?.callId, `${callIdPrefix}1`);
+    assert.equal(background?.outcome.kind, "background");
+    // The step is not served yet.
+    assert.deepEqual(model.codes(), ["missing-step"]);
+    assert.deepEqual(
+      events.map((event) => event.request),
+      [1, 3],
+    );
+    release();
+    await response;
+    assert.deepEqual(positions, [{ step: 2 }]);
+    assert.deepEqual(
+      events.map((event) => [event.request, event.status, event.outcome.kind]),
+      [
+        [1, 200, "step"],
+        [3, 200, "background"],
+        [2, 200, "step"],
+      ],
+    );
+    // The order stays the one of the requests.
+    assert.deepEqual(
+      model.verify().journal.map(({ status, outcome }) => [status, outcome.kind]),
+      [
+        [200, "step"],
+        [200, "step"],
+        [200, "background"],
+      ],
+    );
+    assert.deepEqual(model.codes(), []);
+  });
+
+  test(`${name}: a credential in the URL of a held request is not in the journal`, {
+    timeout: 30_000,
+  }, async (t) => {
+    const { wait, entered, release } = barrier();
+    const model = await start(t, profile, HELD, [], waitAt("asked", wait));
+    const response = model.send(opening, `${profile.endpoint}?api_key=MARKER`);
+    await entered;
+    const { journal } = model.verify();
+    assert.equal(journal[0]?.path, profile.endpoint);
+    assert.doesNotMatch(JSON.stringify(journal), /MARKER/);
+    release();
+    assert.equal((await response).status, 200);
+    assert.doesNotMatch(JSON.stringify(model.verify().journal), /MARKER/);
+  });
+
+  test(`${name}: a failed checkpoint keeps the response back and ends the exchange`, {
+    timeout: 30_000,
+  }, async (t) => {
+    const failure = new Error("The parser is wrong.");
+    const { wait, entered, fail } = barrier();
+    const model = await start(t, profile, HELD, [], waitAt("ran", wait));
+    await model.send(opening);
+    const response = model.send(closing);
+    await entered;
+    fail(failure);
+    const { status, text } = await response;
+    assert.equal(status, rejectStatus);
+    assert.doesNotMatch(text, /DONE/);
+    assert.equal(model.checkpointFailure()?.cause, failure);
+    assert.equal(model.checkpointFailure()?.isInterrupted, false);
+    const { issues, journal } = model.verify();
+    assert.deepEqual(issues, [
+      {
+        code: "checkpoint",
+        message:
+          'Request 2 was rejected: the checkpoint "ran" before step 2 failed. The parser is wrong.',
+        request: 2,
+        step: 2,
+      },
+      { code: "missing-step", message: "Step 2 (reply) was never served.", step: 2 },
+    ]);
+    assert.deepEqual([journal[1]?.status, journal[1]?.outcome], [rejectStatus, { kind: "rejected" }]);
+    // The agent can try again, but the check of the test has failed.
+    assert.equal((await model.send(closing)).status, rejectStatus);
+    assert.match(
+      model.verify().issues[1]!.message,
+      /gives no more answers, because the checkpoint "ran" before step 2 failed/,
+    );
+    assert.equal((await model.send(title(PROMPT))).status, 200);
+    assert.deepEqual(model.codes(), ["checkpoint", "unexpected-request", "missing-step"]);
+  });
+
+  test(`${name}: a handler can fail with any value`, async (t) => {
+    const values: [unknown, RegExp][] = [
+      // As from a test runner that gives each file its own globals.
+      [runInNewContext('new Error("other")'), / failed\. other$/],
+      ["a text", / failed\. a text$/],
+      [Object.create(null), / failed\. \[Object: null prototype\] \{\}$/],
+      ...[{}, new Error("hidden")].map((value): [unknown, RegExp] => [
+        Object.defineProperty(value, "message", {
+          get: () => {
+            throw new Error("no message");
+          },
+        }),
+        / failed\. The handler threw a value that cannot be shown\.$/,
+      ]),
+    ];
+    for (const [thrown, message] of values) {
+      const wait = () => Promise.reject(thrown);
+      const model = await start(t, profile, HELD, [], waitAt("ran", wait));
+      await model.send(opening);
+      assert.equal((await model.send(closing)).status, rejectStatus);
+      const { issues, journal } = model.verify();
+      assert.deepEqual(journal[1]?.outcome, { kind: "rejected" });
+      assert.deepEqual(model.codes(), ["checkpoint", "missing-step"]);
+      assert.match(issues[0]!.message, message);
+      assert.equal(model.checkpointFailure()?.cause, thrown);
+    }
+  });
+
+  test(`${name}: a handler that blocks the event loop past the time limit serves nothing`, {
+    timeout: 30_000,
+  }, async (t) => {
+    let end = Infinity;
+    let failed = () => {};
+    const held = new Promise<void>((resolve) => (failed = resolve));
+    const wait = () => {
+      // No timer can run meanwhile.
+      while (performance.now() < end);
+      setImmediate(failed);
+      return Promise.resolve();
+    };
+    const model = await start(t, profile, HELD, [], waitAt("ran", wait));
+    await model.send(opening);
+    model.interruptAfter(300, "The time is over.");
+    end = performance.now() + 350;
+    const response = assert.rejects(model.send(closing), TypeError);
+    await held;
+    assert.equal(model.checkpointFailure()?.detail, "The time is over.");
+    // The agent gets no answer at all, also when the timer is done.
+    await model.stop();
+    await response;
+    assert.deepEqual(model.codes(), ["checkpoint", "missing-step"]);
+    const { status, outcome } = model.verify().journal[1]!;
+    assert.deepEqual([status, outcome], [0, { kind: "rejected" }]);
+  });
+
+  test(`${name}: an agent that disconnects during a checkpoint gets no other answer`, {
+    timeout: 30_000,
+  }, async (t) => {
+    const { wait, entered, release, ended } = barrier();
+    const events: ModelEvent[] = [];
+    const onEvent = (event: ModelEvent) => events.push(event);
+    const model = await start(t, profile, HELD, [], { ...waitAt("ran", wait), onEvent });
+    await model.send(opening);
+    const client = new AbortController();
+    const response = fetch(model.url + profile.endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${API_KEY}` },
+      body: JSON.stringify(closing),
+      signal: client.signal,
+    });
+    await entered;
+    client.abort();
+    await assert.rejects(response, { name: "AbortError" });
+    await ended();
+    // The handler ends later, and nobody listens any more.
+    release();
+    assert.equal((await model.send(closing)).status, rejectStatus);
+    const failed = model.checkpointFailure();
+    assert.equal(failed?.isInterrupted, true);
+    assert.match(failed!.detail, /^The agent closed the connection before the response\.$/);
+    assert.deepEqual(model.codes(), ["checkpoint", "unexpected-request", "missing-step"]);
+    assert.equal(model.verify().journal[1]?.status, 0);
+    assert.deepEqual(
+      events.map(({ request, status }) => [request, status]),
+      [
+        [1, 200],
+        [2, 0],
+        [3, rejectStatus],
+      ],
+    );
+  });
+
+  test(`${name}: a repeated request does not pass a checkpoint`, { timeout: 30_000 }, async (t) => {
+    const { wait, entered, release, positions } = barrier();
+    const model = await start(t, profile, HELD, [], waitAt("asked", wait));
+    const response = model.send(opening);
+    await entered;
+    assert.equal((await model.send(opening)).status, rejectStatus);
+    assert.equal((await model.send(closing)).status, rejectStatus);
+    release();
+    assert.equal((await response).status, 200);
+    assert.deepEqual(
+      model.verify().issues.map(({ code, message }) => [code, message]),
+      [
+        ["duplicate-step", "Request 2 was rejected: step 1 still waits at a checkpoint."],
+        ["unexpected-request", "Request 3 was rejected: step 1 still waits at a checkpoint."],
+        ["missing-step", "Step 2 (reply) was never served."],
+      ],
+    );
+    assert.equal(positions.length, 1);
+  });
+}
+
+test("the end of the server ends a wait at a checkpoint", { timeout: 30_000 }, async (t) => {
+  const { wait, entered, ended } = barrier();
+  const checkpoints = new Map([["asked", wait]]);
+  const model = await start(t, codexProfile, HELD, [], { prompt: PROMPT, checkpoints });
+  const response = assert.rejects(model.send(codexRequest(user(PROMPT))));
+  await entered;
+  await model.stop();
+  await response;
+  assert.equal((await ended()).message, "The session ended.");
+  assert.match(model.verify().issues[0]!.message, /"asked" before step 1 failed\. The session ended\.$/);
+  assert.deepEqual(model.codes(), ["checkpoint", "missing-step", "missing-step"]);
+});
+
+test("checkpoints have no number and change none", async (t) => {
+  const plain = turn(shell("printf OK", { expect: "OK" }), reply("DONE"));
+  const waits: unknown[] = [];
+  const wait: CheckpointWait = async (position) => void waits.push(position);
+  const responses = async (model: Model) => {
+    const checkpoints = new Map([
+      ["asked", wait],
+      ["ran", wait],
+    ]);
+    const server = await start(t, codexProfile, model, [], { prompt: PROMPT, checkpoints });
+    const history: Item[] = [];
+    for (const id of ["call_det_1", "call_det_2_1"]) {
+      if (history.length > 0) server.expectPrompt(PROMPT);
+      const rest = [user(PROMPT), call(id), output(id, "OK")];
+      assert.match((await server.send(codexRequest(...history, user(PROMPT)))).text, new RegExp(id));
+      await server.send(codexRequest(...history, ...rest));
+      history.push(...rest, assistant("DONE"));
+    }
+    return server.verify();
+  };
+  const outcomes = (await responses(conversation(HELD, HELD))).journal.map(({ outcome }) => outcome);
+  assert.deepEqual(waits, [
+    { turn: 1, step: 1 },
+    { turn: 1, step: 2 },
+    { turn: 2, step: 1 },
+    { turn: 2, step: 2 },
+  ]);
+  const others = (await responses(conversation(plain, plain))).journal.map(({ outcome }) => outcome);
+  assert.deepEqual(outcomes, others);
+  assert.equal(waits.length, 4);
+});
+
+test("checkpoints before the same step wait one after the other, and one without a wait does nothing", async (t) => {
+  const order: string[] = [];
+  const checkpoints = new Map(
+    ["one", "three"].map((name): [string, CheckpointWait] => [
+      name,
+      async () => {
+        order.push(`${name} starts`);
+        await new Promise((resolve) => setImmediate(resolve));
+        order.push(`${name} ends`);
+      },
+    ]),
+  );
+  const steps = turn(checkpoint("one"), checkpoint("two"), checkpoint("three"), reply("DONE"));
+  const model = await start(t, codexProfile, steps, [], { prompt: PROMPT, checkpoints });
+  assert.match((await model.send(codexRequest(user(PROMPT)))).text, /DONE/);
+  assert.deepEqual(order, ["one starts", "one ends", "three starts", "three ends"]);
+  assert.deepEqual(model.codes(), []);
+});
+
+test("a held reply does not end its turn", { timeout: 30_000 }, async (t) => {
+  const { wait, entered, release } = barrier();
+  const checkpoints = new Map([["ran", wait]]);
+  const model = await start(t, codexProfile, conversation(HELD, HELD), [], {
+    prompt: PROMPT,
+    checkpoints,
+  });
+  await model.send(codexRequest(user(PROMPT)));
+  const last = codexRequest(user(PROMPT), call("call_det_1"), output("call_det_1", "OK"));
+  const response = model.send(last);
+  await entered;
+  assert.throws(() => model.expectPrompt(PROMPT), /before it served turn 1, step 2 \(reply\)/);
+  release();
+  await response;
+  model.expectPrompt(PROMPT);
 });

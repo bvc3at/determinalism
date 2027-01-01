@@ -41,8 +41,17 @@ export interface ReplyStep {
   text: string;
 }
 
+/**
+ * Names the moment before the next response of the model. A session can have a handler for this name. The
+ * response waits for it. Without a handler, a checkpoint does nothing.
+ */
+export interface CheckpointStep {
+  type: "checkpoint";
+  name: string;
+}
+
 export type ToolStep = ShellStep | ReadStep | WriteStep | NativeToolStep;
-export type Step = ToolStep | ReplyStep;
+export type Step = ToolStep | ReplyStep | CheckpointStep;
 
 /**
  * What the model does, as plain data. A scenario knows nothing about the prompt, the process,
@@ -82,6 +91,10 @@ export function tool(
 
 export function reply(text: string): ReplyStep {
   return { type: "reply", text };
+}
+
+export function checkpoint(name: string): CheckpointStep {
+  return { type: "checkpoint", name };
 }
 
 /** Validates the steps and returns an immutable copy, so concurrent runs can share it. */
@@ -154,16 +167,18 @@ export function parseScenario(json: string): Scenario {
     throw new SetupError(`A scenario must be an object with a list of "steps", not ${describe(value)}.`);
   }
   rejectUnknownFields(value, ["steps"], "Scenario");
-  value.steps.forEach((step: unknown, index) => {
+  const label = labels();
+  for (const step of value.steps) {
     const type = isPlainObject(step) ? step.type : undefined;
-    if (!isStepType(type)) return; // Reported by scenario().
+    const name = label(type);
+    if (!isStepType(type)) continue; // Reported by scenario().
     const known = [
       "type",
       ...Object.keys(FIELDS[type]),
-      ...(type === "reply" ? [] : EXPECTATION_FIELDS),
+      ...(isToolType(type) ? EXPECTATION_FIELDS : []),
     ];
-    rejectUnknownFields(step as object, known, `Step ${index + 1} (${type})`);
-  });
+    rejectUnknownFields(step as object, known, name);
+  }
   return scenario(value.steps as Step[]);
 }
 
@@ -176,8 +191,24 @@ const FIELDS: Record<Step["type"], Record<string, FieldType>> = {
   write: { path: "string", content: "string" },
   tool: { name: "string", input: "object" },
   reply: { text: "string" },
+  checkpoint: { name: "string" },
 };
 const EXPECTATION_FIELDS = ["id", "expect", "expectError"];
+
+/** Names the entries of a list of steps. A checkpoint has no number, because it is no response. */
+function labels(turn?: number): (type: unknown) => string {
+  const place = turn === undefined ? "" : `turn ${turn}, `;
+  let responses = 0;
+  return (type) => {
+    if (type !== "checkpoint") responses += 1;
+    const number = type === "checkpoint" ? responses + 1 : responses;
+    const label =
+      type === "checkpoint"
+        ? `checkpoint before ${place}step ${number}`
+        : `${place}step ${number}${isStepType(type) ? ` (${type})` : ""}`;
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  };
+}
 
 /**
  * Accepts any value, because plain JavaScript and JSON do not respect the types. The turns of a
@@ -192,11 +223,12 @@ function validateSteps(
     throw new SetupError(`${place}The steps of a scenario must be a list, not ${describe(steps)}.`);
   }
   if (steps.length === 0) throw new SetupError(`${place}A scenario needs at least one step.`);
+  const nameOf = labels(turn);
+  const checkpoints = new Set<string>();
   // Other than forEach(), entries() does not skip the holes of a sparse list.
   for (const [index, value] of (steps as unknown[]).entries()) {
-    const position = turn === undefined ? `Step ${index + 1}` : `Turn ${turn}, step ${index + 1}`;
-    const step = validateShape(value, position);
-    const label = `${position} (${step.type})`;
+    const label = nameOf(isPlainObject(value) ? value.type : undefined);
+    const step = validateShape(value, label);
     const isLast = index === steps.length - 1;
     if (step.type === "reply") {
       if (!isLast) {
@@ -206,6 +238,14 @@ function validateSteps(
       continue;
     }
     if (isLast) throw new SetupError(`${label}: the last step must be a reply.`);
+    if (step.type === "checkpoint") {
+      if (step.name.trim() === "") throw new SetupError(`${label}: the name must not be empty.`);
+      if (checkpoints.has(step.name)) {
+        throw new SetupError(`${label}: the turn already has a checkpoint "${step.name}".`);
+      }
+      checkpoints.add(step.name);
+      continue;
+    }
     validateToolStep(step, label);
     if (step.id !== undefined) {
       if (ids.has(step.id)) {
@@ -218,28 +258,26 @@ function validateSteps(
   }
 }
 
-function validateShape(step: unknown, position: string): Step {
+function validateShape(step: unknown, label: string): Step {
   if (!isPlainObject(step)) {
-    throw new SetupError(`${position} must be an object with a "type", not ${describe(step)}.`);
+    throw new SetupError(`${label} must be an object with a "type", not ${describe(step)}.`);
   }
   const { type } = step;
   if (!isStepType(type)) {
     const known = Object.keys(FIELDS)
       .map((name) => `"${name}"`)
       .join(", ");
-    throw new SetupError(`${position}: "type" must be one of ${known}, not ${describe(type)}.`);
+    throw new SetupError(`${label}: "type" must be one of ${known}, not ${describe(type)}.`);
   }
   const check = (name: string, isValid: boolean, expected: string) => {
     if (isValid) return;
-    throw new SetupError(
-      `${position} (${type}): "${name}" must be ${expected}, not ${describe(step[name])}.`,
-    );
+    throw new SetupError(`${label}: "${name}" must be ${expected}, not ${describe(step[name])}.`);
   };
   for (const [name, kind] of Object.entries(FIELDS[type])) {
     if (kind === "string") check(name, typeof step[name] === "string", "a string");
     else check(name, isPlainObject(step[name]), "an object");
   }
-  if (type !== "reply") {
+  if (isToolType(type)) {
     for (const name of ["id", "expect"]) {
       check(name, step[name] === undefined || typeof step[name] === "string", "a string");
     }
@@ -247,6 +285,10 @@ function validateShape(step: unknown, position: string): Step {
     check("expectError", expectError === undefined || typeof expectError === "boolean", "true or false");
   }
   return step as unknown as Step;
+}
+
+function isToolType(type: Step["type"]): type is ToolStep["type"] {
+  return type !== "reply" && type !== "checkpoint";
 }
 
 function isStepType(type: unknown): type is Step["type"] {

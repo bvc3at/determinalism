@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { describe, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { conversation, reply, type SessionResult, scenario, shell } from "determinalism";
+import { checkpoint, conversation, reply, type SessionResult, scenario, shell } from "determinalism";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const binary = fileURLToPath(new URL("support/scripted-agent.mjs", import.meta.url));
@@ -133,6 +133,16 @@ describe("determinalism with", { concurrency: 4, timeout: 60_000 }, () => {
     assert.deepEqual((await readdir(dir)).sort(), ["moon.json", "out dir", "test script.sh"]);
     assert.ok(existsSync(join(dir, "out dir/workspace/environment.json")));
     assert.equal(existsSync(report!.sandboxRoot), false);
+  });
+
+  test("a checkpoint in the file has no handler, so it does not wait", async (t) => {
+    const { dir, run } = await caller(t);
+    const steps = [checkpoint("asked"), model.steps[0]!, checkpoint("ran"), model.steps[1]!];
+    writeFileSync(join(dir, "held.json"), JSON.stringify({ steps }));
+    const options = ["--scenario", "held.json"];
+    const { code, stderr, report } = await run(`(${AGENT} "$DETERMINALISM_COMMAND")`, options);
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(report?.issues, []);
   });
 
   test("a failed command fails a correct exchange", async (t) => {
@@ -454,6 +464,25 @@ describe("determinalism with", { concurrency: 4, timeout: 60_000 }, () => {
     const { code, stderr } = await finish(start("", [], ["./no such command"]));
     assert.equal(code, 2);
     assert.match(stderr, /Cannot start \.\/no such command: /);
+    assert.deepEqual(await readdir(join(dir, "out dir")), []);
+  });
+
+  test("a command that cannot start leaves no events of the version check", async (t) => {
+    const { dir, start, finish } = await caller(t);
+    const early = join(dir, "early agent.mjs");
+    const agent = `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+const config = readFileSync(process.env.CODEX_HOME + "/config.toml", "utf8");
+const url = /^base_url = "(.+)"$/m.exec(config)[1] + "/responses";
+const response = await fetch(url, { method: "POST", body: "{}" });
+writeFileSync(${JSON.stringify(join(dir, "asked.txt"))}, String(response.status));
+console.log("early-agent 1.0.0");
+`;
+    writeFileSync(early, agent, { mode: 0o755 });
+    const { code, stderr } = await finish(start("", ["--binary", early], ["./no such command"]));
+    assert.equal(code, 2);
+    assert.match(stderr, /Cannot start \.\/no such command: /);
+    assert.ok(existsSync(join(dir, "asked.txt")));
     assert.deepEqual(await readdir(join(dir, "out dir")), []);
   });
 });

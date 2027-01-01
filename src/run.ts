@@ -6,6 +6,7 @@ import type { Issue, JournalRecord } from "./model.ts";
 import { checkTimeout, describeLeftovers, runProcess } from "./process.ts";
 import { copyModel, isConversation, type Scenario } from "./scenario.ts";
 import {
+  causeOf,
   checkPrompt,
   cleanupIssue,
   describeFailure,
@@ -37,13 +38,16 @@ export interface RunResult extends SessionResult {
   artifacts: Artifacts;
 }
 
-/** The agent ran, but at least one check failed. `result` holds everything that was collected. */
+/**
+ * The agent ran, but at least one check failed. `result` holds everything that was collected. When a
+ * checkpoint failed, `cause` is the error of its handler.
+ */
 export class RunError extends Error {
   override name = "RunError";
   readonly result: RunResult;
 
-  constructor(message: string, result: RunResult) {
-    super(message);
+  constructor(message: string, result: RunResult, options?: ErrorOptions) {
+    super(message, options);
     this.result = result;
   }
 }
@@ -86,6 +90,8 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
   let outcome: ObservedOutcome;
   const issues: Issue[] = [];
   try {
+    // The agent can go on for a moment after the limit, and no held response may reach it then.
+    session.server.interruptAfter(timeoutMs, `The run reached its limit of ${timeoutMs} ms.`);
     const { stdout, stderr, survivors, cleanupError, interrupted, ...ended } = await runProcess({
       command: binary,
       args,
@@ -108,7 +114,11 @@ export async function runHeadless(profile: AgentProfile, options: RunOptions): P
   if (result.issues.length > 0) {
     const tail = result.stderr.trim().split("\n").slice(-15).join("\n");
     const details = tail === "" ? [] : ["Last lines of stderr:", tail];
-    throw new RunError(describeFailure(`${result.agent} run`, result, details), result);
+    throw new RunError(
+      describeFailure(`${result.agent} run`, result, details),
+      result,
+      causeOf(session),
+    );
   }
   return result;
 }

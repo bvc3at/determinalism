@@ -11,10 +11,13 @@ export type {
   Session,
 } from "./external.ts";
 export { SessionError } from "./external.ts";
+export type { History, SnapshotOptions } from "./history.ts";
+export { SnapshotError } from "./history.ts";
 export type { Issue, IssueCode, JournalRecord, ModelEvent, Outcome } from "./model.ts";
 export type { RunOptions, RunResult } from "./run.ts";
 export { RunError } from "./run.ts";
 export type {
+  CheckpointStep,
   Conversation,
   Model,
   NativeToolStep,
@@ -27,6 +30,22 @@ export type {
   ToolStep,
   WriteStep,
 } from "./scenario.ts";
-export { conversation, read, reply, scenario, shell, tool, turn, write } from "./scenario.ts";
-export type { ModelSessionOptions, OpenOptions, SessionResult } from "./session.ts";
+export {
+  checkpoint,
+  conversation,
+  read,
+  reply,
+  scenario,
+  shell,
+  tool,
+  turn,
+  write,
+} from "./scenario.ts";
+export type {
+  Checkpoint,
+  CheckpointHandler,
+  ModelSessionOptions,
+  OpenOptions,
+  SessionResult,
+} from "./session.ts";
 export type { ToolResult } from "./wire.ts";

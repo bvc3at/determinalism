@@ -5,14 +5,17 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, type TestContext, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
+  checkpoint,
   codex,
   RunError,
   type RunOptions,
   type RunResult,
   reply,
   SetupError,
+  SnapshotError,
   scenario,
   shell,
 } from "determinalism";
@@ -167,6 +170,106 @@ describe("headless runs", { concurrency: 4 }, () => {
     );
     assert.equal(pids.length, 2);
     assert.deepEqual(pids.filter(isAlive), []);
+  });
+
+  const held = scenario([shell("printf PROOF", { expect: "PROOF" }), checkpoint("ran"), reply("DONE")]);
+
+  test("a checkpoint sees the history before the reply, and its copies stay", async (t) => {
+    const seen: string[][] = [];
+    const { artifacts, issues } = cleanUp(
+      t,
+      await codex.run(
+        options("correct", {
+          model: held,
+          checkpoints: {
+            async ran({ name, turn, history }) {
+              assert.deepEqual([name, turn], ["ran", 1]);
+              seen.push(await history.snapshot(), await history.snapshot());
+            },
+          },
+        }),
+      ),
+    );
+    assert.deepEqual(issues, []);
+    assert.deepEqual(
+      seen,
+      ["1", "2"].map((number) => [join(artifacts.dir, "snapshots", number, "rollout-test.jsonl")]),
+    );
+    for (const path of [...seen.flat(), ...artifacts.transcripts]) {
+      assert.match(readFileSync(path, "utf8"), /"mode":"correct"/);
+    }
+  });
+
+  for (const [mode, code] of [
+    ["wrong-id", "wrong-call-id"],
+    ["wrong-output", "unexpected-result"],
+  ] as const) {
+    test(`a request with the issue ${code} does not reach the checkpoint`, async (t) => {
+      let calls = 0;
+      const checkpoints = {
+        ran: () => {
+          calls += 1;
+        },
+      };
+      const error = await runFailing(t, mode, { model: held, checkpoints });
+      assert.equal(calls, 0);
+      assert.deepEqual(codes(error), [code, "exit", "missing-step"]);
+    });
+  }
+
+  test("a checkpoint without a handler changes nothing", async (t) => {
+    const { journal } = cleanUp(t, await codex.run(options("correct", { model: held })));
+    assert.deepEqual(
+      journal.map(({ outcome }) => outcome),
+      [
+        { kind: "step", step: 1, action: "shell" },
+        { kind: "step", step: 2, action: "reply" },
+      ],
+    );
+  });
+
+  test("the error of a checkpoint is the cause of the failed run", async (t) => {
+    const cause = new assert.AssertionError({ actual: 1, expected: 2, operator: "strictEqual" });
+    const checkpoints = { ran: () => Promise.reject(cause) };
+    const error = await runFailing(t, "correct", { model: held, checkpoints });
+    assert.equal(error.cause, cause);
+    assert.deepEqual(codes(error), ["checkpoint", "exit", "missing-step"]);
+    assert.ok(error.message.includes(cause.message), error.message);
+    const report = JSON.parse(readFileSync(error.result.artifacts.report, "utf8"));
+    assert.deepEqual(report.issues, error.result.issues);
+  });
+
+  test("the time limit ends a checkpoint that never answers", async (t) => {
+    let end: unknown;
+    const error = await runFailing(t, "correct", {
+      model: held,
+      timeoutMs: 3_000,
+      checkpoints: {
+        async ran({ history }) {
+          end = await history.snapshot({ until: () => false }).catch((reason: unknown) => reason);
+          await new Promise(() => {});
+        },
+      },
+    });
+    // The time limit is the cause, so it comes first.
+    assert.deepEqual(codes(error), ["timeout", "checkpoint", "missing-step"]);
+    assert.match(error.result.issues[1]!.message, /The run reached its limit of 3000 ms\.$/);
+    assert.ok(end instanceof SnapshotError, String(end));
+    assert.equal(readFileSync(end.paths[0]!, "utf8").includes('"mode":"correct"'), true);
+    assert.equal(existsSync(error.result.sandboxRoot), false);
+  });
+
+  test("a handler that is done after the time limit does not let its response through", async (t) => {
+    const error = await runFailing(t, "ignores-sigterm", {
+      model: held,
+      timeoutMs: 3_000,
+      // The agent started before the handler, so this is after the limit and before SIGKILL.
+      checkpoints: { ran: () => delay(3_500) },
+    });
+    assert.deepEqual(codes(error), ["timeout", "checkpoint", "missing-step"]);
+    const { status, outcome } = error.result.journal.at(-1)!;
+    assert.deepEqual([status, outcome], [0, { kind: "rejected" }]);
+    assert.equal(error.result.signal, "SIGKILL");
   });
 
   test("a process left behind by a successful run is stopped", async (t) => {

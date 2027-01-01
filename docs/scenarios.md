@@ -24,9 +24,11 @@ const model = scenario([
 | `write(path, content)` | not available | `Write` |
 | `tool(name, input)` | any top-level function tool | any native tool |
 | `reply(text)` | final message | final message |
+| `checkpoint(name)` | waits for a handler | waits for a handler |
 
 Paths are relative to the workspace. A step without a native tool fails before the agent starts. The
-last step must be a `reply`, which ends the turn.
+last step must be a `reply`, which ends the turn. A [checkpoint](checkpoints.md) lets a test look at the
+history before the next step. It sends nothing to the agent and has no step number.
 
 ## Expectations
 

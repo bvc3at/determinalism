@@ -9,7 +9,18 @@ import { describe, type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { claude, codex, conversation, reply, SetupError, scenario, shell, turn } from "determinalism";
+import {
+  checkpoint,
+  claude,
+  codex,
+  conversation,
+  reply,
+  SetupError,
+  SnapshotError,
+  scenario,
+  shell,
+  turn,
+} from "determinalism";
 import {
   openTerminal,
   ScreenError,
@@ -60,7 +71,8 @@ async function assertGone(pid: number): Promise<void> {
   assert.fail(`Process ${pid} is still there.`);
 }
 
-describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
+// The limit is for all sessions together.
+describe("terminal sessions", { concurrency: 4, timeout: 120_000 }, () => {
   test("a correct session saves its evidence and ends the agent", async (t) => {
     const terminal = await open(t, "correct", { args: ["--one", "two  words", ""] });
     assert.equal(terminal.version, "scripted-tui 1.0.0");
@@ -698,6 +710,174 @@ describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
       assert.deepEqual(saved[4].issue, issues[0]);
     });
   }
+
+  const held = turn(shell("printf PROOF", { expect: "PROOF" }), checkpoint("ran"), reply("ALL-DONE"));
+
+  test("a checkpoint holds the reply of each turn until its handler is done", async (t) => {
+    const turns: number[] = [];
+    const terminal = await open(t, "correct", {
+      model: conversation(held, held),
+      checkpoints: {
+        async ran({ turn }) {
+          turns.push(turn);
+          assert.equal((await terminal.screen()).split("• ALL-DONE").length, turn);
+          // The agent works, so it takes no prompt.
+          await screenError(terminal.ready({ timeoutMs: 200 }));
+        },
+      },
+    });
+    for (const prompt of ["Go", "Go"]) {
+      await terminal.send(prompt);
+      await terminal.expect("ALL-DONE");
+    }
+    await terminal.finish();
+    assert.deepEqual(turns, [1, 2]);
+  });
+
+  test("send() does not wait for a checkpoint of its turn, also when the screen has room for one turn", async (t) => {
+    let release = () => {};
+    const sent = new Promise<void>((resolve) => (release = resolve));
+    const terminal = await open(t, "folds-late", {
+      model: conversation(model, held),
+      rows: 12,
+      checkpoints: { ran: () => sent },
+    });
+    await terminal.send("Go");
+    await terminal.expect("ALL-DONE");
+    await terminal.send("Go", { timeoutMs: 10_000 });
+    release();
+    await terminal.expect("ALL-DONE");
+    assert.equal(served(terminal).length, 4);
+    await terminal.finish();
+  });
+
+  test("a failed checkpoint ends every wait at once with its error", async (t) => {
+    const cause = new assert.AssertionError({ message: "The parser is wrong." });
+    const checkpoints = { ran: () => Promise.reject(cause) };
+    const terminal = await open(t, "correct", { model: conversation(held, held), checkpoints });
+    await terminal.ready();
+    const start = performance.now();
+    // The checkpoint can fail before send() has seen the prompt on the screen.
+    const first = () => terminal.send("Go").then(() => terminal.expect("ALL-DONE"));
+    for (const wait of [first, () => terminal.send("Go on")]) {
+      const error = await screenError(wait());
+      assert.equal(error.cause, cause);
+      assert.match(
+        error.message,
+        /^The agent cannot .*, because the checkpoint "ran" before turn 1, step 2 failed\.\n.*The parser is wrong\./,
+      );
+    }
+    assert.ok(performance.now() - start < 10_000);
+    const error = await terminal.finish().catch((reason: unknown) => reason);
+    assert.ok(error instanceof TerminalError, String(error));
+    assert.equal(error.cause, cause);
+    assert.deepEqual(codes(error.result.issues), [
+      "checkpoint",
+      "missing-step",
+      "missing-step",
+      "missing-step",
+    ]);
+  });
+
+  test("after a failed checkpoint, no wait succeeds with what the screen shows", async (t) => {
+    const cause = new assert.AssertionError({ message: "The parser is wrong." });
+    const checkpoints = { ran: () => Promise.reject(cause) };
+    const terminal = await open(t, "correct", { model: held, checkpoints });
+    await terminal.send("Go").catch((error) => assert.ok(error instanceof ScreenError, String(error)));
+    while (!(await terminal.screen()).includes("model error 400")) await delay(25);
+    assert.equal(terminal.journal().at(-1)?.outcome.kind, "rejected");
+    for (const wait of [terminal.ready(), terminal.expect("model error 400")]) {
+      assert.equal((await screenError(wait)).cause, cause);
+    }
+  });
+
+  for (const end of ["close()", "the time limit"]) {
+    test(`${end} ends a checkpoint and a snapshot that still wait`, async (t) => {
+      let enter = () => {};
+      const entered = new Promise<void>((resolve) => (enter = resolve));
+      const checkpoints = {
+        ran: () => {
+          enter();
+          return new Promise<void>(() => {});
+        },
+      };
+      const timeoutMs = end === "close()" ? 60_000 : 4_000;
+      const terminal = await open(t, "correct", { model: held, checkpoints, timeoutMs });
+      await terminal.send("Go");
+      await entered;
+      const snapshot = terminal.history.snapshot({ until: () => false, timeoutMs: 50_000 });
+      const failed = snapshot.catch((error: unknown) => error);
+      if (end !== "close()") {
+        const error = await screenError(terminal.expect("ALL-DONE", { timeoutMs: 50_000 }));
+        assert.match(error.message, /^The session reached its limit of 4000 ms/);
+        // Before close(), which would end the snapshot too.
+        await failed;
+      }
+      const { issues, sandboxRoot } = await terminal.close();
+      const error = await failed;
+      assert.ok(error instanceof SnapshotError, String(error));
+      assert.match(
+        error.message,
+        end === "close()"
+          ? /The session has already ended\./
+          : /The session reached its limit of 4000 ms\./,
+      );
+      const expected = ["checkpoint", "missing-step"];
+      assert.deepEqual(codes(issues), end === "close()" ? expected : ["timeout", ...expected]);
+      assert.equal(existsSync(sandboxRoot), false);
+      await assert.rejects(terminal.history.snapshot(), SnapshotError);
+    });
+  }
+
+  test("a handler that is done after the start of close() does not let its reply through", async (t) => {
+    let enter = () => {};
+    let release = () => {};
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const checkpoints = {
+      ran: () => {
+        enter();
+        return released;
+      },
+    };
+    const terminal = await open(t, "correct", { model: held, checkpoints });
+    await terminal.send("Go");
+    await entered;
+    const closed = terminal.close();
+    release();
+    const { issues, journal } = await closed;
+    assert.deepEqual(codes(issues), ["checkpoint", "missing-step"]);
+    assert.match(issues[0]!.message, /The session ended\.$/);
+    assert.deepEqual([journal.at(-1)?.status, journal.at(-1)?.outcome.kind], [0, "rejected"]);
+  });
+
+  test("a handler that is done after the time limit does not let its reply through", async (t) => {
+    const timeoutMs = 4_000;
+    let end = Infinity;
+    // The agent is stopped only after its processes are listed, which takes longer than this.
+    const checkpoints = { ran: () => delay(end - performance.now() + 20) };
+    const terminal = await open(t, "correct", { model: held, checkpoints, timeoutMs });
+    end = performance.now() + timeoutMs;
+    await terminal.send("Go");
+    const error = await screenError(terminal.expect("ALL-DONE"));
+    assert.match(error.message, /^The session reached its limit of 4000 ms/);
+    const { issues, journal } = await terminal.close();
+    assert.deepEqual(codes(issues), ["timeout", "checkpoint", "missing-step"]);
+    assert.match(issues[1]!.message, /The session reached its limit of 4000 ms\.$/);
+    assert.deepEqual([journal.at(-1)?.status, journal.at(-1)?.outcome.kind], [0, "rejected"]);
+  });
+
+  test("no wait succeeds between the time limit and the end of the agent", async (t) => {
+    const checkpoints = { ran: () => new Promise<void>(() => {}) };
+    const terminal = await open(t, "correct", { model: held, checkpoints, timeoutMs: 4_000 });
+    await terminal.send("Go");
+    await terminal.expect("esc to interrupt");
+    // The model ends the wait at the limit. The agent is stopped only after its processes are listed.
+    while (terminal.journal().at(-1)?.outcome.kind !== "rejected") await delay(1);
+    const error = await screenError(terminal.expect("esc to interrupt"));
+    assert.match(error.message, /^The session reached its limit of 4000 ms/);
+    assert.deepEqual(codes((await terminal.close()).issues), ["timeout", "checkpoint", "missing-step"]);
+  });
 
   test("an agent that ends in a later turn fails the wait and the session", async (t) => {
     const terminal = await open(t, "crashes-later", { model: conversation(model, model) });

@@ -42,6 +42,7 @@ really said. The agent then lost, changed or shortened its history, or it is ano
 | `wrong-call-id` | The result belongs to another call | Hooks or wrappers that change the conversation |
 | `unexpected-result` | The tool ran, but its result is not the expected one | `Output:` in the message. Then `expect` and `expectError` of the step |
 | `missing-step` | The agent never asked for this step | The issues above it. If there are none, the agent stopped early |
+| `checkpoint` | A [checkpoint](checkpoints.md#when-a-check-fails) failed, so the model gave no answer | The error in the message. If the agent closed the connection, why it ended or how long the handler waited |
 | `credentials` | A request carried another key than the dummy key | `args`, `env`, and machine-wide settings of the agent |
 | `interrupted` | A signal interrupted `determinalism with` | The signal name and the command's cleanup trap |
 | `timeout` | The agent did not exit in time | A command that waits for input, or a low `timeoutMs` |

@@ -11,8 +11,14 @@ export interface Position {
   step: number;
 }
 
-/** `output` is what the history of a later request must have for this step. */
-export type PlannedStep = { position: Position; output: ModelOutput } & (
+/** One response of the model. */
+export type PlannedStep = {
+  position: Position;
+  /** What the history of a later request must have for this step. */
+  output: ModelOutput;
+  /** Names of the checkpoints directly before it. */
+  checkpoints: readonly string[];
+} & (
   | {
       action: ToolStep["type"];
       step: ToolStep;
@@ -35,6 +41,9 @@ interface Mismatch {
 /** Why no step answers a request, and the step that it repeats or that the model waits for. */
 export type Refusal = Mismatch & Partial<Position>;
 
+/** Waits at a checkpoint. `ended` resolves with the reason when nobody needs the response any more. */
+export type CheckpointWait = (position: Position, ended: Promise<Error>) => Promise<void>;
+
 export interface ConversationOptions {
   model: Model;
   profile: AgentProfile;
@@ -48,6 +57,10 @@ export class ConversationState {
   readonly #plan: readonly PlannedStep[];
   /** Position of the next step in the plan. */
   #next = 0;
+  /** Position of a step that was taken and waits at a checkpoint. */
+  #held: number | undefined;
+  /** Why the model gives no more answers. */
+  #stopped: string | undefined;
   /** The user message of each turn that the agent may start. */
   readonly #prompts: string[] = [];
   /** Number of turns whose reply the agent received completely. */
@@ -73,7 +86,7 @@ export class ConversationState {
 
   /** Steps that were not served yet. */
   get missing(): readonly PlannedStep[] {
-    return this.#plan.slice(this.#next);
+    return this.#plan.slice(this.#held ?? this.#next);
   }
 
   /** Tells whether the agent received the whole reply of every turn that has a prompt. */
@@ -93,8 +106,9 @@ export class ConversationState {
   /** Sets the user message that starts the next turn. Throws when that turn cannot start yet. */
   expectPrompt(prompt: string): void {
     this.checkNextTurn();
-    const next = this.#plan[this.#next]!;
-    if (this.#turnOf(this.#next) < this.#prompts.length) {
+    const index = this.#held ?? this.#next;
+    const next = this.#plan[index]!;
+    if (this.#turnOf(index) < this.#prompts.length) {
       const step = `${describePosition(next.position)} (${next.action})`;
       throw new Error(`The model cannot take another prompt before it served ${step}.`);
     }
@@ -110,18 +124,42 @@ export class ConversationState {
   take(request: ModelRequest): PlannedStep | undefined {
     const index = this.#next;
     const step = this.#plan[index];
-    if (!step || this.#findMismatch(index, request)) return undefined;
+    if (!step || this.#stopped || this.#held !== undefined) return undefined;
+    if (this.#findMismatch(index, request)) return undefined;
     this.#earlier ??= request.outputs;
     this.#next += 1;
     return step;
   }
 
+  /** Holds the step that was taken last. It is not served before `release()`. */
+  hold(): void {
+    this.#held = this.#next - 1;
+  }
+
+  release(): void {
+    this.#held = undefined;
+  }
+
+  /** Gives up the held step. The model answers no other request of the conversation. */
+  abort(reason: string): void {
+    this.#next = this.#held!;
+    this.#held = undefined;
+    this.#stopped = reason;
+  }
+
   /** Explains why `take()` returned no step for a request. */
   refuse(request: ModelRequest): Refusal {
+    if (this.#stopped) return unexpected(`the model gives no more answers, because ${this.#stopped}`);
     const repeated = this.#plan.find(
       (_, index) => index < this.#next && this.#findMismatch(index, request) === undefined,
     );
     const next = this.#plan[this.#next];
+    const held = this.#held === undefined ? undefined : this.#plan[this.#held];
+    if (held && (!repeated || repeated === held)) {
+      const code = repeated ? "duplicate-step" : "unexpected-request";
+      const message = `${describePosition(held.position)} still waits at a checkpoint`;
+      return { code, message, ...held.position };
+    }
     if (repeated) {
       let message = `${describePosition(repeated.position)} was already served`;
       // A new conversation with the prompt of an earlier turn also looks like a repetition.
@@ -216,30 +254,50 @@ export function capitalize(text: string): string {
 
 function planTurns({ model, profile, workspace, permissions }: ConversationOptions): PlannedStep[][] {
   const ids = new Set<string>();
-  const plan = (step: Step, index: number, turn: number | undefined): PlannedStep => {
-    const position = { ...(turn !== undefined && { turn }), step: index + 1 };
-    if (step.type === "reply") {
-      const { text } = step;
-      return { position, output: { text: text.trim() }, action: "reply", text };
+  const planTurn = (steps: readonly Step[], turn: number | undefined): PlannedStep[] => {
+    const plan: PlannedStep[] = [];
+    let checkpoints: string[] = [];
+    for (const step of steps) {
+      if (step.type === "checkpoint") {
+        checkpoints.push(step.name);
+        continue;
+      }
+      const number = plan.length + 1;
+      const common = { position: { ...(turn !== undefined && { turn }), step: number }, checkpoints };
+      checkpoints = [];
+      if (step.type === "reply") {
+        const { text } = step;
+        plan.push({ ...common, output: { text: text.trim() }, action: "reply", text });
+        continue;
+      }
+      const label = `${capitalize(describePosition(common.position))} (${step.type})`;
+      const call = profile.toNativeCall(step, workspace, permissions);
+      if (!call) {
+        throw new SetupError(
+          `${label}: ${profile.name} has no native tool for "${step.type}". ` +
+            "Use shell(), or call a native tool with tool(name, input).",
+        );
+      }
+      // The IDs of the first turn are the ones of the same scenario on its own.
+      const suffix = turn === undefined || turn === 1 ? number : `${turn}_${number}`;
+      const callId = step.id ?? `${profile.callIdPrefix}${suffix}`;
+      if (ids.has(callId)) throw new SetupError(`${label}: call ID "${callId}" is already used.`);
+      ids.add(callId);
+      const input = toJson(call.input, label);
+      plan.push({
+        ...common,
+        output: { callId },
+        action: step.type,
+        step,
+        callId,
+        tool: call.name,
+        input,
+      });
     }
-    const label = `${capitalize(describePosition(position))} (${step.type})`;
-    const call = profile.toNativeCall(step, workspace, permissions);
-    if (!call) {
-      throw new SetupError(
-        `${label}: ${profile.name} has no native tool for "${step.type}". ` +
-          "Use shell(), or call a native tool with tool(name, input).",
-      );
-    }
-    // The IDs of the first turn are the ones of the same scenario on its own.
-    const number = turn === undefined || turn === 1 ? index + 1 : `${turn}_${index + 1}`;
-    const callId = step.id ?? `${profile.callIdPrefix}${number}`;
-    if (ids.has(callId)) throw new SetupError(`${label}: call ID "${callId}" is already used.`);
-    ids.add(callId);
-    const input = toJson(call.input, label);
-    return { position, output: { callId }, action: step.type, step, callId, tool: call.name, input };
+    return plan;
   };
-  if (!isConversation(model)) return [model.steps.map((step, index) => plan(step, index, undefined))];
-  return model.turns.map(({ steps }, turn) => steps.map((step, index) => plan(step, index, turn + 1)));
+  if (!isConversation(model)) return [planTurn(model.steps, undefined)];
+  return model.turns.map(({ steps }, index) => planTurn(steps, index + 1));
 }
 
 /** A scenario that was not read from a file can have an input that JSON cannot express, such as a BigInt. */

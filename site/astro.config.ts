@@ -44,7 +44,10 @@ export default defineConfig({
       plugins: [starlightLlmsTxt({ projectName: "Determinalism", description })],
       sidebar: [
         { label: "Start here", items: ["getting-started", "name"] },
-        { label: "Write tests", items: ["scenarios", "runs", "terminal", "external", "ci"] },
+        {
+          label: "Write tests",
+          items: ["scenarios", "runs", "terminal", "external", "checkpoints", "ci"],
+        },
         { label: "Look up", items: ["cli", "isolation", "compatibility", "troubleshooting"] },
         {
           label: "Under the hood",

@@ -74,11 +74,7 @@ export async function saveArtifacts(
     result.status === "rejected" ? [result.reason as Error] : [],
   );
   try {
-    const files = await readdir(transcripts, { recursive: true, withFileTypes: true });
-    artifacts.transcripts = files
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-      .map((entry) => join(entry.parentPath, entry.name))
-      .sort();
+    artifacts.transcripts = await listTranscripts(transcripts);
   } catch (error) {
     // An agent that stops early writes no transcripts.
     if (!isMissing(error)) errors.push(error as Error);
@@ -86,8 +82,17 @@ export async function saveArtifacts(
   return errors;
 }
 
+/** The transcripts in a copy of the directory where an agent keeps them. */
+export async function listTranscripts(directory: string): Promise<string[]> {
+  const files = await readdir(directory, { recursive: true, withFileTypes: true });
+  return files
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort();
+}
+
 /** Copies files, directories and symbolic links. Skips sockets and pipes, which have no content. */
-async function copyTree(source: string, destination: string): Promise<void> {
+export async function copyTree(source: string, destination: string): Promise<void> {
   try {
     await lstat(source);
   } catch (error) {
@@ -104,6 +109,6 @@ async function copyTree(source: string, destination: string): Promise<void> {
   });
 }
 
-function isMissing(error: unknown): boolean {
+export function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }

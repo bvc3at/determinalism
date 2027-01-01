@@ -36,6 +36,7 @@ waits for. Nothing sends it for you.
 | `workspace`, `version` | The directory of the agent, and the output of its `--version` |
 | `modelUrl`, `apiKey` | Address of the model server on `127.0.0.1`, and the dummy key for it |
 | `journal()` | The requests so far. `outcome` tells which step answered each one |
+| `history` | [Snapshots](checkpoints.md#copy-the-history) of the transcripts while the session is open |
 | `expectPrompt(prompt)` | Announces the message of the next turn. See [Several turns](#several-turns) |
 | `artifacts` | Paths of the saved files. `artifacts.events` is written during the session |
 | `finish()` | Checks the exchange, saves the files and cleans up. Throws a `SessionError` with a `result` when a check failed |
@@ -69,10 +70,11 @@ works can add the message to the current turn.
 
 ## Model only
 
-`openModel()` returns the same session without `launch` and `version`. It needs no agent CLI, so a test
-of an HTTP client can use the protocol alone. It takes `model`, `prompt`, `files`, `background` and
-`artifactsDir`. The client sends POST requests in the protocol of the agent to `/v1/responses` (Codex) or
-`/v1/messages` (Claude Code) below `modelUrl`, with `apiKey` as `Authorization: Bearer` or `x-api-key`. The
+`openModel()` returns the same session without `launch`, `version` and `history`. It needs no agent CLI, so a test
+of an HTTP client can use the protocol alone. It takes `model`, `prompt`, `files`, `background`,
+`checkpoints` and `artifactsDir`. A checkpoint handler still gets `history`, but without an agent there are no
+transcripts, so a snapshot is empty. The client sends POST requests in the protocol of the agent to
+`/v1/responses` (Codex) or `/v1/messages` (Claude Code) below `modelUrl`, with `apiKey` as `Authorization: Bearer` or `x-api-key`. The
 first request contains the prompt. A request for a step must offer tools, including the one that the step
 calls. A request without tools can match only a title rule or a `background` rule. In a shell script, the
 address and the key are `$DETERMINALISM_MODEL_URL` and `$DETERMINALISM_API_KEY`.

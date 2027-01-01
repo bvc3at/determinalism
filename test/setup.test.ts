@@ -7,6 +7,7 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   type Agent,
+  checkpoint,
   claude,
   codex,
   conversation,
@@ -65,6 +66,18 @@ test("setup errors name the problem and leave nothing behind", async (t) => {
       { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9" } },
       /cannot replace ANTHROPIC_BASE_URL\. /,
       claude,
+    ],
+    [
+      { checkpoints: { ran: () => {} } },
+      /^"checkpoints": the model has no checkpoint "ran"\. It has none\.$/,
+    ],
+    [
+      { model: scenario([checkpoint("ran"), reply("DONE")]), checkpoints: { run: () => {} } },
+      /^"checkpoints": the model has no checkpoint "run"\. It has "ran"\.$/,
+    ],
+    [
+      { model: scenario([checkpoint("ran"), reply("DONE")]), checkpoints: { ran: true as never } },
+      /^"checkpoints": the handler for "ran" must be a function\.$/,
     ],
     // Plain objects that scenario() did not check.
     [{ model: { steps: [] } }, /needs at least one step/],

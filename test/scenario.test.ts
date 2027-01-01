@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type Conversation,
+  checkpoint,
   conversation,
   read,
   reply,
@@ -143,6 +144,21 @@ const malformed: [string, unknown, RegExp][] = [
     /^Step 1 \(reply\): unknown field "expect"/,
   ],
   [
+    "a checkpoint without a name",
+    { steps: [{ type: "checkpoint" }, DONE] },
+    /^Checkpoint before step 1: "name" must be a string, not missing\.$/,
+  ],
+  [
+    "a checkpoint with an empty name",
+    { steps: [{ type: "checkpoint", name: " " }, DONE] },
+    /^Checkpoint before step 1: the name must not be empty\.$/,
+  ],
+  [
+    "an expectation on a checkpoint",
+    { steps: [{ type: "checkpoint", name: "x", expect: "y" }, DONE] },
+    /^Checkpoint before step 1: unknown field "expect"\. Known fields: type, name\.$/,
+  ],
+  [
     "a numeric reply",
     { steps: [{ type: "reply", text: 1 }] },
     /^Step 1 \(reply\): "text" must be a string, not 1/,
@@ -205,7 +221,30 @@ test("a conversation copies turns that were built by hand", () => {
   assert.deepEqual(model, { turns: [{ steps: [{ type: "reply", text: "one" }] }] });
 });
 
+test("a checkpoint is data, and its name belongs to one turn", () => {
+  const step = turn(checkpoint("asked"), shell("ls"), checkpoint("listed"), reply("done"));
+  const json = JSON.stringify(step);
+  assert.deepEqual(JSON.parse(json).steps[2], { type: "checkpoint", name: "listed" });
+  assert.deepEqual(parseScenario(json), step);
+  assert.deepEqual(conversation(step, step).turns, [step, step]);
+});
+
 const wrongTurns: [string, unknown[], RegExp][] = [
+  [
+    "a repeated checkpoint",
+    [turn(reply("a")), { steps: [checkpoint("x"), shell("ls"), checkpoint("x"), reply("b")] }],
+    /^Checkpoint before turn 2, step 2: the turn already has a checkpoint "x"\.$/,
+  ],
+  [
+    "a checkpoint at the end",
+    [{ steps: [shell("ls"), checkpoint("x")] }],
+    /^Checkpoint before turn 1, step 2: the last step must be a reply\.$/,
+  ],
+  [
+    "a mistake after a checkpoint",
+    [{ steps: [checkpoint("x"), shell(""), reply("a")] }],
+    /^Turn 1, step 1 \(shell\): the command is empty\.$/,
+  ],
   ["no turns", [], /^A conversation needs at least one turn\.$/],
   [
     "another conversation",

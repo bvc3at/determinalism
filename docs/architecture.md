@@ -28,6 +28,12 @@ The headless and [external](external.md) paths share session preparation, verifi
 probe. The caller owns the agent and calls `finish()` to verify the exchange. The CLI observes its
 wrapper command's exit status. Only the wrapper knows how the agent exited.
 
+## Checkpoints
+
+A [checkpoint](checkpoints.md) belongs to the response after it. The conversation takes the step, the server
+waits for the handler of the session, and only then AIMock gets the response. `src/session.ts` connects the names
+with the handlers, and `src/history.ts` copies the transcripts. Neither of them reads a transcript.
+
 ## Terminal ownership
 
 The [terminal driver](terminal.md) owns the process and connects its input and screen to the test.
@@ -57,6 +63,7 @@ Three parts have their own state, because they do not have the same lifetime:
 | `src/screen.ts` | Finds the submitted prompt and matches visible output across line wraps |
 | `src/scenario.ts` | Step types, turns, constructors, and validation. Plain data only |
 | `src/conversation.ts` | The state of one conversation: matches requests to steps and explains mismatches |
+| `src/history.ts` | Snapshots of the transcripts during a session |
 | `src/session.ts` | Shared setup, model verification, evidence and cleanup |
 | `src/run.ts` | Headless process, exit status and final reply |
 | `src/external.ts` | Launch parameters, live events and cleanup checks for externally owned agents |
@@ -68,6 +75,7 @@ Three parts have their own state, because they do not have the same lifetime:
 | `src/sandbox.ts` | Directories and environment of a run |
 | `src/process.ts` | Starts processes, applies the timeout, and finds and stops leftovers |
 | `src/artifacts.ts` | The files that stay after a run |
+| `src/signal.ts` | Turns an abort signal into a promise, which the public types can name |
 | `src/errors.ts` | `SetupError`, which most modules throw |
 
 ## Rules
