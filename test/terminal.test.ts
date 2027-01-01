@@ -596,32 +596,36 @@ describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
   });
 
   test("a short turn has ended only when the agent stays idle", async (t) => {
-    // In 12 rows, the third turn looks like the second one, so only the idle agent tells that it has ended.
     const terminal = await open(t, "instant", { model: conversation(model, model, model), rows: 12 });
     for (let turn = 1; turn < 3; turn += 1) {
       await terminal.send("Go");
       await terminal.expect("ALL-DONE");
     }
+    await terminal.ready();
     const { tui } = terminal;
-    const { state } = tui;
-    const working = (text: string) => `${text.trimEnd()} · esc to interrupt`;
-    let idleReads = 0;
-    // After the turn, the agent looks idle for one read, works longer than the wait, and looks idle for one read again.
-    const phases = [
-      ...["idle", ...Array(12).fill("busy")],
-      ...["idle again", ...Array(12).fill("busy again")],
-    ];
-    let phase = "";
-    t.mock.method(tui, "state", async () => {
-      const now = await Reflect.apply(state, tui, []);
-      if (!served(terminal).includes("3.2") || !now.text.includes("ALL-DONE")) return now;
-      if (/esc to interrupt/.test(now.text)) return now;
-      phase = phases.shift() ?? "over";
-      if (phase.startsWith("idle")) idleReads += 1;
-      return phase.startsWith("busy") ? { ...now, text: working(now.text) } : now;
+    const { press, state } = tui;
+    const read = () => Reflect.apply(state, tui, []);
+    const isWorking = (text: string) => text.includes("esc to interrupt");
+    // The third turn can look exactly like this one. Then only the idle agent tells that it has ended.
+    const idle = await read();
+    assert.match(idle.text, /› Go\n.*• ALL-DONE/s);
+    assert.equal(isWorking(idle.text), false);
+    const busy = { ...idle, text: `${idle.text.trimEnd()} · esc to interrupt` };
+    // The agent looks idle for one read, works for longer than the wait, and does both once more.
+    const phases = [idle, ...Array(12).fill(busy), idle, ...Array(12).fill(busy)];
+    let isOver = false;
+    t.mock.method(tui, "press", async (...args: Parameters<typeof press>) => {
+      await Reflect.apply(press, tui, args);
+      // No read sees the new prompt appear, because the key returns only after the whole turn.
+      for (let i = 0; i < 800 && !isOver; i += 1) {
+        await delay(25);
+        isOver = served(terminal).includes("3.2") && !isWorking((await read()).text);
+      }
+      assert.ok(isOver, "The third turn did not end.");
     });
+    t.mock.method(tui, "state", async () => (isOver ? (phases.shift() ?? idle) : read()));
     await terminal.send("Go");
-    assert.deepEqual([phase, idleReads], ["over", 2]);
+    assert.equal(phases.length, 0, "The prompt counted as submitted while the agent still worked.");
     await terminal.expect("ALL-DONE");
     await terminal.finish();
   });
