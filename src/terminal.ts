@@ -8,11 +8,13 @@ import type { Permissions, TerminalProfile } from "./agents/profile.ts";
 import type { SessionArtifacts } from "./artifacts.ts";
 import { SetupError } from "./errors.ts";
 import type { AgentLaunch } from "./external.ts";
+import type { History } from "./history.ts";
 import { POLL_MS, type Screen, TerminalLaunch } from "./launch.ts";
 import type { Issue, JournalRecord } from "./model.ts";
 import { checkTimeout } from "./process.ts";
 import { endOfPrompt, includesText, lettersOf, showsEndOf, startsOfPrompt } from "./screen.ts";
 import {
+  causeOf,
   checkPrompt,
   cleanupIssue,
   describeFailure,
@@ -21,6 +23,7 @@ import {
   prepareSession,
   type SessionResult,
 } from "./session.ts";
+import { reasonOf } from "./signal.ts";
 
 const DRIVER = "@microsoft/tui-test";
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -102,6 +105,8 @@ export interface Terminal {
   screen(): Promise<string>;
   /** The requests so far, each with the step or rule that answered it. */
   journal(): JournalRecord[];
+  /** The transcripts of the agent, while the session is open. The time limit of the session ends a wait. */
+  readonly history: History;
   /**
    * Ends the session like `close()` and checks the result.
    *
@@ -115,25 +120,28 @@ export interface Terminal {
   close(): Promise<TerminalResult>;
 }
 
-/** At least one check of a terminal session failed. `result` holds everything that was collected. */
+/**
+ * At least one check of a terminal session failed. `result` holds everything that was collected. When a
+ * checkpoint failed, `cause` is the error of its handler.
+ */
 export class TerminalError extends Error {
   override name = "TerminalError";
   readonly result: TerminalResult;
 
-  constructor(message: string, result: TerminalResult) {
-    super(message);
+  constructor(message: string, result: TerminalResult, options?: ErrorOptions) {
+    super(message, options);
     this.result = result;
   }
 }
 
-/** The screen did not show what a wait needs. */
+/** The screen did not show what a wait needs. When a checkpoint failed, `cause` is the error of its handler. */
 export class ScreenError extends Error {
   override name = "ScreenError";
   /** The last screen of the wait. */
   readonly screen: string;
 
-  constructor(message: string, screen: string) {
-    super(message);
+  constructor(message: string, screen: string, options?: ErrorOptions) {
+    super(message, options);
     this.screen = screen;
   }
 }
@@ -196,6 +204,7 @@ class AgentTerminal implements Terminal {
   readonly version: string;
   readonly workspace: string;
   readonly artifacts: TerminalArtifacts;
+  readonly history: History;
   readonly #profile: TerminalProfile;
   readonly #session: Preparation;
   readonly #launch: TerminalLaunch;
@@ -205,6 +214,8 @@ class AgentTerminal implements Terminal {
   #turn = 0;
   #prompt: string | undefined;
   #isSending = false;
+  /** The time is over, but the agent can still run. */
+  #isExpired = false;
   /** Number of the last turn that `deny()` ended. The agent does not ask the model for the rest of it. */
   #deniedTurn = 0;
   #timedOut = false;
@@ -229,6 +240,9 @@ class AgentTerminal implements Terminal {
     this.#launch = launch;
     this.#timeoutMs = timeoutMs;
     this.#timer = setTimeout(() => void this.#stopInTime(), timeoutMs);
+    // No held response may reach the agent between the limit and its end.
+    session.server.interruptAfter(timeoutMs, `The session reached its limit of ${timeoutMs} ms.`);
+    this.history = session.historyUntil(reasonOf(this.#stopped.signal));
   }
 
   get tui(): TuiTest {
@@ -350,6 +364,7 @@ class AgentTerminal implements Terminal {
       throw new TerminalError(
         describeFailure(`${result.agent} terminal session`, result, details),
         result,
+        causeOf(this.#session),
       );
     }
     return result;
@@ -361,6 +376,8 @@ class AgentTerminal implements Terminal {
   }
 
   async #end(): Promise<TerminalResult> {
+    // The agent still runs for a moment, and no held response may reach it now.
+    this.#session.server.interrupt("The session ended.");
     clearTimeout(this.#timer);
     const issues: Issue[] = [];
     const launch = this.#launch;
@@ -393,13 +410,14 @@ class AgentTerminal implements Terminal {
 
   async #stopInTime(): Promise<void> {
     const launch = this.#launch;
+    this.#isExpired = true;
     await launch.readLast();
     if (!this.#ended) await launch.owned.track();
     if (this.#ended) return;
     this.#timedOut = true;
     launch.freeze();
     launch.owned.kill();
-    this.#stopped.abort();
+    this.#stopped.abort(new Error(`The session reached its limit of ${this.#timeoutMs} ms.`));
   }
 
   async #answer(key: string, options?: WaitOptions): Promise<void> {
@@ -520,7 +538,16 @@ class AgentTerminal implements Terminal {
       if (this.#timedOut) throw this.#tooLate(what);
       const found = await check(screen);
       this.#checkTime(what, limit);
-      if (found !== undefined && found !== false) return found;
+      // Before a match, because the agent can look ready again after the error of the model.
+      // After the time limit, it is only a consequence. The wait takes no match then and reports the limit soon.
+      const failure = this.#isExpired ? undefined : this.#session.server.checkpointFailure();
+      if (failure) {
+        throw screen.exit
+          ? this.#ending(what, screen.exit)
+          : this.#failure(`The agent cannot ${what}, because ${failure.message}.`);
+      }
+      const isFound = found !== undefined && found !== false;
+      if (isFound && !this.#isExpired) return found;
       if (screen.exit) throw this.#ending(what, screen.exit);
       await delay(POLL_MS);
     }
@@ -578,6 +605,7 @@ class AgentTerminal implements Terminal {
     return new ScreenError(
       [message, ...rejected.map((issue) => issue.message), "Screen:", text].join("\n"),
       text,
+      causeOf(this.#session),
     );
   }
 

@@ -59,6 +59,8 @@ if (mode === "hang") {
   setInterval(() => {}, 1000);
   await new Promise(() => {});
 }
+// Goes on after the first signal at the time limit.
+if (mode === "ignores-sigterm") process.on("SIGTERM", () => {});
 if (mode === "blocks-file") {
   // A directory in its place makes it impossible to write the file.
   rmSync(process.env.SCRIPTED_AGENT_BLOCKED_FILE, { force: true });

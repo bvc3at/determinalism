@@ -74,6 +74,7 @@ Read it on the [website](https://bvc3at.github.io/determinalism/) or here.
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Write a test, break it, and look at the saved files |
 | [Scenarios](docs/scenarios.md) | The steps of the model and what they expect from the agent |
+| [Checkpoints and history](docs/checkpoints.md) | Look at the transcripts while the model waits |
 | [Runs](docs/runs.md) | Headless runs, checks, errors, and saved files |
 | [External sessions](docs/external.md) | Start the agent from your own program or shell script |
 | [Terminal sessions](docs/terminal.md) | Send input, check the screen and answer permission prompts |
@@ -84,8 +85,8 @@ Read it on the [website](https://bvc3at.github.io/determinalism/) or here.
 | [Troubleshooting](docs/troubleshooting.md) | What each issue code means and how to find the cause |
 | [Architecture](docs/architecture.md) | How the code is organized and why |
 
-[`examples/`](examples) has complete tests of a transcript parser, of a session with several turns, and of a
-Claude Code hook.
+[`examples/`](examples) has complete tests of a transcript parser, of a parser that follows a session with
+several turns, and of a Claude Code hook.
 
 **Scripted commands are real.** Claude Code runs them with your permissions, so script only commands
 that you would run yourself. [More about isolation](docs/isolation.md)

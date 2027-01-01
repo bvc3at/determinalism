@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { describe, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { conversation, reply, type SessionResult, scenario, shell } from "determinalism";
+import { checkpoint, conversation, reply, type SessionResult, scenario, shell } from "determinalism";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const binary = fileURLToPath(new URL("support/scripted-agent.mjs", import.meta.url));
@@ -133,6 +133,16 @@ describe("determinalism with", { concurrency: 4, timeout: 60_000 }, () => {
     assert.deepEqual((await readdir(dir)).sort(), ["moon.json", "out dir", "test script.sh"]);
     assert.ok(existsSync(join(dir, "out dir/workspace/environment.json")));
     assert.equal(existsSync(report!.sandboxRoot), false);
+  });
+
+  test("a checkpoint in the file has no handler, so it does not wait", async (t) => {
+    const { dir, run } = await caller(t);
+    const steps = [checkpoint("asked"), model.steps[0]!, checkpoint("ran"), model.steps[1]!];
+    writeFileSync(join(dir, "held.json"), JSON.stringify({ steps }));
+    const options = ["--scenario", "held.json"];
+    const { code, stderr, report } = await run(`(${AGENT} "$DETERMINALISM_COMMAND")`, options);
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(report?.issues, []);
   });
 
   test("a failed command fails a correct exchange", async (t) => {

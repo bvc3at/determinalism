@@ -37,6 +37,15 @@ Screen checks depend on how each CLI draws its interface. A layout change can ca
 out even when the model exchange succeeds. On busy machines, give `ready()` more time or run fewer
 sessions in parallel. See [Driving the terminal](terminal.md#driving-the-terminal).
 
+### Checkpoints
+
+With the tested versions of both agents, these records are on the disk while the model holds a response: the
+prompt before the first step of a turn, the result of a call before the next step, and the reply of a turn
+before the next turn. Claude Code writes them a moment after its request. Another version can keep a record in
+memory for longer. Then a [snapshot](checkpoints.md#copy-the-history) that waits for it fails.
+
+A held response also uses the time limits of the agent. In a run by hand, both agents waited 45 seconds for it.
+
 ### Codex
 
 - On Linux, Codex runs every command in a sandbox that needs unprivileged user namespaces. Ubuntu 24.04 and

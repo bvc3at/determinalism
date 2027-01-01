@@ -14,6 +14,7 @@ check passed.
 | `timeoutMs` | Time limit for the agent process in milliseconds. Default: 60 seconds. Setup and cleanup take extra time, so give an outer test timeout some margin |
 | `artifactsDir` | An empty or new directory for the saved files. Default: a new temp directory |
 | `background` | Extra optional requests to accept. See [Background requests](scenarios.md#background-requests) |
+| `checkpoints` | Functions to call before a response of the model, by name. See [Checkpoints and history](checkpoints.md) |
 
 ## What is checked
 
@@ -59,7 +60,7 @@ On success, `run()` returns a `RunResult`. If a built-in check fails, `RunError.
 The library has no run result or artifacts to return.
 
 `RunError` lists the issues that caused the run to fail. [Troubleshooting](troubleshooting.md) explains
-each issue code.
+each issue code. When a [checkpoint](checkpoints.md#when-a-check-fails) failed, `cause` is its error.
 
 ## Saved files
 
@@ -70,6 +71,7 @@ On success or `RunError`, the library saves the available evidence in `result.ar
 | `report.json` | Machine-readable summary with `ok`, `issues`, agent version and timing |
 | `journal.json` | Requests to the local server and their outcomes. Only model requests include bodies |
 | `transcripts/` | Copies of the agent's history files, if present |
+| `snapshots/` | Copies that [`history.snapshot()`](checkpoints.md#copy-the-history) took during the session, one directory for each call |
 | `workspace/` | The workspace as the agent left it |
 | `stdout.log`, `stderr.log` | Output of the agent |
 

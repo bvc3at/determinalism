@@ -12,6 +12,7 @@ import { describe, type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   type AgentSession,
+  checkpoint,
   claude,
   codex,
   conversation,
@@ -20,6 +21,7 @@ import {
   type Session,
   SessionError,
   SetupError,
+  SnapshotError,
   scenario,
   shell,
   turn,
@@ -302,6 +304,133 @@ describe("sessions for an external owner", { concurrency: 4, timeout: 60_000 }, 
     );
   });
 
+  const held = scenario([shell("printf PROOF", { id: "call_a" }), checkpoint("ran"), reply("DONE")]);
+
+  test("the owner's agent waits at a checkpoint, and the history is open until the end", async (t) => {
+    const seen: string[][] = [];
+    const session = track(
+      t,
+      await codex.open({
+        model: held,
+        prompt: "Go",
+        binary,
+        checkpoints: {
+          ran: async ({ history }) => void seen.push(await history.snapshot()),
+        },
+      }),
+    );
+    assert.deepEqual(await session.history.snapshot(), []);
+    assert.equal(await runAgent(session), 0);
+    seen.push(await session.history.snapshot());
+    const { artifacts } = await session.finish();
+    assert.deepEqual(
+      seen,
+      ["2", "3"].map((number) => [join(artifacts.dir, "snapshots", number, "rollout-test.jsonl")]),
+    );
+    assert.ok(seen.flat().every((path) => existsSync(path)));
+    await assert.rejects(session.history.snapshot(), /^SnapshotError: The session has already ended\.$/);
+  });
+
+  test("close() waits for a snapshot that still runs", async (t) => {
+    const session = track(t, await codex.open({ model, prompt: "Go", binary }));
+    let enter = () => {};
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    let error: unknown;
+    const until = () => {
+      enter();
+      return new Promise<boolean>(() => {});
+    };
+    session.history.snapshot({ until }).catch((reason: unknown) => (error = reason));
+    await entered;
+    const { artifacts } = await session.close();
+    assert.ok(error instanceof SnapshotError, String(error));
+    assert.match(error.message, /The session has already ended\./);
+    assert.deepEqual(await readdir(join(artifacts.dir, "snapshots")), ["1"]);
+  });
+
+  for (const [end, isDone] of [
+    ["finish", false],
+    ["close", false],
+    ["finish", true],
+    ["close", true],
+  ] as const) {
+    const handler = isDone ? "is done a moment later" : "never ends";
+    test(`${end}() ends a checkpoint whose handler ${handler}`, async (t) => {
+      let enter = () => {};
+      let release = () => {};
+      const entered = new Promise<void>((resolve) => (enter = resolve));
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const checkpoints = {
+        ran: () => {
+          enter();
+          return released;
+        },
+      };
+      const session = track(t, await codex.openModel({ model: held, prompt: "Go", checkpoints }));
+      const send = (body: object) =>
+        fetch(`${session.modelUrl}/v1/responses`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${session.apiKey}` },
+          body: JSON.stringify(body),
+        });
+      await send(codexRequests[0]!);
+      const response = assert.rejects(send(codexRequests[1]!), TypeError);
+      await entered;
+      const ended = end === "close" ? session.close() : failure(session).then((error) => error.result);
+      if (isDone) release();
+      const result = await ended;
+      await response;
+      assert.deepEqual(
+        result.issues.map(({ code }) => code),
+        ["checkpoint", "missing-step"],
+      );
+      assert.match(result.issues[0]!.message, /"ran" before step 2 failed\. The session ended\.$/);
+      assert.equal(existsSync(result.sandboxRoot), false);
+    });
+  }
+
+  test("an event that cannot be saved while the session ends is reported", async (t) => {
+    let enter = () => {};
+    const entered = new Promise<void>((resolve) => (enter = resolve));
+    const checkpoints = {
+      asked: () => {
+        enter();
+        return new Promise<void>(() => {});
+      },
+    };
+    const model = scenario([checkpoint("asked"), reply("DONE")]);
+    const session = track(t, await codex.openModel({ model, prompt: "Go", checkpoints }));
+    const response = assert.rejects(
+      fetch(`${session.modelUrl}/v1/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${session.apiKey}` },
+        body: JSON.stringify(codexRequests[0]),
+      }),
+      TypeError,
+    );
+    await entered;
+    // A directory in its place makes it impossible to write the file.
+    mkdirSync(session.artifacts.events);
+    const { issues, artifacts } = await session.close();
+    await response;
+    assert.deepEqual(
+      issues.map(({ code }) => code),
+      ["artifacts", "checkpoint", "missing-step"],
+    );
+    assert.match(issues[0]!.message, /^Could not save an event: /);
+    assert.deepEqual(JSON.parse(readFileSync(artifacts.report, "utf8")).issues, issues);
+  });
+
+  test("a failed check is the cause of the failed session", async (t) => {
+    const cause = new Error("The parser is wrong.");
+    const checkpoints = { ran: () => Promise.reject(cause) };
+    const session = track(t, await codex.open({ model: held, prompt: "Go", binary, checkpoints }));
+    assert.equal(await runAgent(session), 1);
+    const error = await failure(session);
+    assert.equal(error.cause, cause);
+    assert.deepEqual(codes(error), ["checkpoint", "missing-step"]);
+  });
+
   test("the permissions option of a terminal has no effect on another session", async (t) => {
     // TypeScript accepts an unknown field when the options come from a variable.
     const options = { model, prompt: "Go", permissions: "ask" };
@@ -429,6 +558,14 @@ describe("sessions for an external owner", { concurrency: 4, timeout: 60_000 }, 
       [{ prompt: " " }, /"prompt" must not be empty/],
       [{ args: 5 as never }, /"args" must be a list of strings/],
       [{ model: scenario([write("a", ""), reply("DONE")]) }, /has no native tool for "write"/],
+      [{ checkpoints: { ran: () => {} } }, /the model has no checkpoint "ran"/],
+      [
+        {
+          model: scenario([checkpoint("ran"), reply("DONE")]),
+          checkpoints: { ran: true as never },
+        },
+        /the handler for "ran" must be a function/,
+      ],
     ];
     for (const [extra, message] of cases) {
       const options = { model, prompt: "Go", binary: probe, artifactsDir, ...extra };

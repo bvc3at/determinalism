@@ -4,9 +4,11 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import type { AgentProfile } from "./agents/profile.ts";
 import type { SessionArtifacts } from "./artifacts.ts";
+import type { History } from "./history.ts";
 import type { Issue, JournalRecord } from "./model.ts";
 import { findProcessesInside } from "./process.ts";
 import {
+  causeOf,
   checkPrompt,
   cleanupIssue,
   describeFailure,
@@ -81,15 +83,20 @@ export interface AgentSession extends Session {
   /** Output of the agent's `--version`. */
   readonly version: string;
   readonly launch: AgentLaunch;
+  /** The transcripts of the agent, while the session is open. */
+  readonly history: History;
 }
 
-/** At least one check of a session failed. `result` holds everything that was collected. */
+/**
+ * At least one check of a session failed. `result` holds everything that was collected. When a checkpoint
+ * failed, `cause` is the error of its handler.
+ */
 export class SessionError extends Error {
   override name = "SessionError";
   readonly result: ExternalResult;
 
-  constructor(message: string, result: ExternalResult) {
-    super(message);
+  constructor(message: string, result: ExternalResult, options?: ErrorOptions) {
+    super(message, options);
     this.result = result;
   }
 }
@@ -99,6 +106,7 @@ export interface ExternalSession {
   session: Session;
   agent: { binary: string; version: string } | undefined;
   env: Record<string, string>;
+  history: History;
   /** Ends the session and adds what the caller knows about the program that drove the agent. */
   settle(issues: readonly Issue[], summary: object): Promise<ExternalResult>;
   discard(error: unknown): Promise<void>;
@@ -144,7 +152,11 @@ export async function openExternal(
   let settled: Promise<ExternalResult> | undefined;
   const settle = (issues: readonly Issue[] = [], summary: object = {}) =>
     (settled ??= (async () => {
+      // The agent can still run, and no held response may reach it now.
+      server.interrupt("The session ended.");
       const remaining = await findRemaining(sandbox.root, sandbox.sockets);
+      // The event of a request that still waits at a checkpoint is written only now.
+      await server.stop();
       if (eventsError) {
         remaining.push({
           code: "artifacts",
@@ -169,13 +181,21 @@ export async function openExternal(
     finish: async () => {
       const result = await settle();
       if (result.issues.length > 0) {
-        throw new SessionError(describeFailure(`${result.agent} session`, result), result);
+        const message = describeFailure(`${result.agent} session`, result);
+        throw new SessionError(message, result, causeOf(prepared));
       }
       return result;
     },
     close: () => settle(),
   };
-  return { session, agent, env, settle, discard: prepared.discard };
+  return {
+    session,
+    agent,
+    env,
+    history: prepared.historyUntil(),
+    settle,
+    discard: prepared.discard,
+  };
 }
 
 /** Prepares everything for an agent that the caller starts. */
@@ -183,10 +203,11 @@ export async function openAgentSession(
   profile: AgentProfile,
   options: OpenOptions,
 ): Promise<AgentSession> {
-  const { session, agent, env } = await openExternal(profile, { ...options, withAgent: true });
+  const { session, agent, env, history } = await openExternal(profile, { ...options, withAgent: true });
   const { binary, version } = agent!;
   const args = [...(options.args ?? [])];
-  return { ...session, version, launch: { command: binary, args, env, cwd: session.workspace } };
+  const launch = { command: binary, args, env, cwd: session.workspace };
+  return { ...session, version, launch, history };
 }
 
 /** Serves the model of a scenario in the protocol of one agent, without that agent. */

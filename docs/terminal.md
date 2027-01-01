@@ -84,6 +84,7 @@ ends, so you can still call `approve()` or `deny()`. A second `send()` at the sa
 | `resize(cols, rows)` | Changes the size of the terminal |
 | `screen()` | The text on the screen now |
 | `tui` | The [`TuiTest`](https://tui-test.dev/docs/api/javascript/) object of the driver, for other keys, the mouse, colors or screenshots |
+| `history` | [Snapshots](checkpoints.md#copy-the-history) of the transcripts while the session is open |
 | `journal()`, `version`, `workspace`, `artifacts` | As in a session for [an agent that you start yourself](external.md#from-typescript) |
 | `finish()` | Ends the agent, checks the exchange, saves the files and cleans up. Throws a `TerminalError` with a `result` when a check failed |
 | `close()` | Does the same without throwing for a failed check. Safe in `finally`, also after `finish()` |

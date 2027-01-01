@@ -1,24 +1,28 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type FixtureResponse, type JournalEntry, LLMock } from "@copilotkit/aimock";
+import { inspect } from "node:util";
+import { type FixtureResponse, type JournalEntry, LLMock, type SentRequest } from "@copilotkit/aimock";
 import type { AgentProfile, BackgroundRule, Permissions } from "./agents/profile.ts";
 import {
+  type CheckpointWait,
   ConversationState,
   capitalize,
   describePosition,
   type MismatchCode,
   type PlannedStep,
+  type Position,
   type Refusal,
 } from "./conversation.ts";
 import type { Model, Step } from "./scenario.ts";
+import { reasonOf } from "./signal.ts";
 import type { ModelRequest, ToolResult } from "./wire.ts";
 
 export type Outcome =
   /** Served by a scenario step. Steps are numbered from 1, and so are the turns of a conversation. */
-  | { kind: "step"; turn?: number; step: number; action: Step["type"] }
+  | { kind: "step"; turn?: number; step: number; action: Exclude<Step["type"], "checkpoint"> }
   /** Served by a known optional background rule. */
   | { kind: "background"; rule: string }
-  /** Not part of the scenario. */
+  /** Not part of the scenario, or its checkpoint failed. */
   | { kind: "rejected" };
 
 /** One request in the live event file: a journal record without its body, plus its verdict. */
@@ -33,6 +37,7 @@ export interface ModelEvent extends Omit<JournalRecord, "body"> {
 export interface JournalRecord {
   method: string;
   path: string;
+  /** 0 as long as there is no response, for example during a checkpoint. */
   status: number;
   outcome: Outcome;
   /** Tool results that this request added to the conversation. */
@@ -49,6 +54,7 @@ export interface JournalRecord {
 export type IssueCode =
   | MismatchCode
   | "missing-step"
+  | "checkpoint"
   | "credentials"
   | "timeout"
   | "interrupted"
@@ -77,6 +83,8 @@ export interface ModelOptions {
   apiKey: string;
   permissions?: Permissions;
   background?: readonly BackgroundRule[];
+  /** What to wait for at the checkpoints of the model, by name. */
+  checkpoints?: ReadonlyMap<string, CheckpointWait>;
   /** Called once per request, before the agent receives the response. */
   onEvent?: (event: ModelEvent) => void;
 }
@@ -96,8 +104,20 @@ export interface ModelServer {
   checkNextTurn(): void;
   /** Tells whether the agent received the whole reply of every turn that has a prompt. */
   isTurnComplete(): boolean;
+  /** The checkpoint that failed. There is at most one, because the model gives no more answers then. */
+  checkpointFailure(): CheckpointFailure | undefined;
   /** Compares the requests received so far with the scenario. Also works after stop(). */
   verify(): ModelVerification;
+  /**
+   * Ends every wait at a checkpoint, now and later. Such a request gets no answer until the server stops or
+   * the agent closes the connection. Other requests do not change.
+   */
+  interrupt(reason: string): void;
+  /**
+   * Interrupts when the time is over. The server also compares the clock after each handler, because a handler
+   * that blocks the event loop holds back every timer.
+   */
+  interruptAfter(timeoutMs: number, reason: string): void;
   /** Closes the server and its connections. Can be repeated. */
   stop(): Promise<void>;
 }
@@ -105,14 +125,37 @@ export interface ModelServer {
 /** How the server answers one model request. */
 type Decision = { response: FixtureResponse } & (
   | { outcome: Exclude<Outcome, { kind: "rejected" }> }
-  | { outcome: { kind: "rejected" }; refusal: Refusal }
+  | { outcome: { kind: "rejected" }; refusal: Refusal | CheckpointFailure }
 );
 
-/** A request that never reached the model endpoint. */
-interface StrayRequest {
-  /** Number of model requests that AIMock had journaled before it. */
-  before: number;
-  record: JournalRecord;
+/** Why a request got no answer although a step belongs to it. */
+export interface CheckpointFailure extends Position {
+  code: "checkpoint";
+  message: string;
+  /** What the handler threw, or why the wait ended early. */
+  cause: unknown;
+  /** The text of the cause. Read only once, because the cause can be any value. */
+  detail: string;
+  /** The agent or the session ended first. Otherwise the cause comes from the handler. */
+  isInterrupted: boolean;
+}
+
+/** One request, in the order in which the server decided about it. */
+interface Exchange {
+  /** Undefined for a request outside the model endpoint, and for one that AIMock refused itself. */
+  sent?: SentRequest;
+  decision?: Decision;
+  /** Complete for a request that never reached AIMock. */
+  record?: JournalRecord;
+  isReported: boolean;
+}
+
+/** The end of a wait at a checkpoint. */
+interface Wait {
+  /** The reason says why nobody needs the response any more. */
+  over: AbortController;
+  /** The connection is gone. */
+  closed: AbortController;
 }
 
 const STRAY_STATUS = 404;
@@ -132,10 +175,11 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     reply,
   }));
 
-  const decide = (request: ModelRequest): Decision => {
+  const decide = (request: ModelRequest): Decision & { step?: PlannedStep } => {
     const step = conversation.take(request);
     if (step) {
       return {
+        step,
         outcome: { kind: "step", ...step.position, action: step.action },
         response: toResponse(step),
       };
@@ -151,45 +195,109 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     };
   };
 
+  /** Requests by their ID. The order of the journal is the order of the decisions. */
+  const exchanges = new Map<string, Exchange>();
+  const noteExchange = (id: string, exchange: Partial<Exchange> = {}) => {
+    if (!exchanges.has(id)) exchanges.set(id, { ...exchange, isReported: false });
+    return exchanges.get(id)!;
+  };
+  const waits = new Map<string, Wait>();
+  let interruption: Error | undefined;
+  let limit: { end: number; reason: string; timer: NodeJS.Timeout } | undefined;
+  let failure: CheckpointFailure | undefined;
+
+  const interrupt = (reason: string) => {
+    interruption ??= new Error(reason);
+    for (const { over } of waits.values()) over.abort(interruption);
+  };
+  /** Throws when nobody needs the held response any more. */
+  const checkWait = (signal: AbortSignal) => {
+    if (limit && performance.now() >= limit.end) interrupt(limit.reason);
+    signal.throwIfAborted();
+  };
+
+  /** Waits at the checkpoints before a step. Without a success, the step is not served. */
+  const hold = async (id: string, exchange: Exchange, step: PlannedStep) => {
+    const { over, closed } = waits.get(id)!;
+    const { signal } = over;
+    const ended = reasonOf(signal);
+    conversation.hold();
+    for (const name of step.checkpoints) {
+      try {
+        checkWait(signal);
+        await Promise.race([options.checkpoints?.get(name)?.(step.position, ended), ended]);
+        // The wait can end at the same moment as the connection.
+        checkWait(signal);
+      } catch (thrown) {
+        const message = `the checkpoint "${name}" before ${describePosition(step.position)} failed`;
+        conversation.abort(message);
+        failure = {
+          code: "checkpoint",
+          message,
+          cause: thrown,
+          detail: textOf(thrown),
+          isInterrupted: signal.aborted,
+          ...step.position,
+        };
+        exchange.decision = {
+          outcome: { kind: "rejected" },
+          refusal: failure,
+          response: reject(profile),
+        };
+        // Nobody wants this agent to go on, so it gets no answer while its connection is still open.
+        if (signal.aborted) await reasonOf(closed.signal);
+        return;
+      }
+    }
+    conversation.release();
+  };
+
   // AIMock calls the response factory at most once per request, and a decision is synchronous, so
   // simultaneous requests cannot take the same step. Later prompts and steps do not change a decision.
-  const decisions = new Map<string, Decision>();
   const mock = new LLMock({ listen: false, journalBodyCapBytes: 0, journalMaxEntries: 0 });
   mock.addFixture({
     match: { predicate: () => true },
-    response: (_, sent) => {
+    response: async (_, sent) => {
       const request = profile.parseRequest(sent?.body);
       const id = sent?.headers[REQUEST_ID];
-      if (request === undefined || id === undefined) return reject(profile);
-      const decision = decide(request);
-      decisions.set(id, decision);
-      return decision.response;
+      if (request === undefined || sent === undefined || id === undefined) return reject(profile);
+      const { step, ...decision } = decide(request);
+      const exchange = noteExchange(id, { sent, decision });
+      if (step?.checkpoints.some((name) => options.checkpoints?.has(name))) {
+        await hold(id, exchange, step);
+      }
+      return exchange.decision!.response;
     },
   });
 
-  // AIMock does not journal unknown paths and answers some of them, so only the model endpoint
-  // reaches it. This server records everything else.
-  const strays: StrayRequest[] = [];
   let foreignCredentials = 0;
   // AIMock does not return its journal after it stopped.
   let entries = () => mock.getRequests();
-  const verify = () => verifyJournal(conversation, profile, entries(), strays, decisions);
+  const verify = () => verifyJournal(conversation, profile, entries(), exchanges);
   let received = 0;
-  let reported = 0;
+  /** Reports the requests that have a response, or never get one. */
   const reportEvents = () => {
     if (!options.onEvent) return;
+    const answered = new Set(entries().map(({ headers }) => headers[REQUEST_ID]));
     const { journal, issues } = verify();
-    for (const { body, ...record } of journal.slice(reported)) {
-      reported += 1;
-      const issue = issues.find(({ request }) => request === reported);
-      options.onEvent({ request: reported, ...record, ...(issue && { issue }) });
+    for (const [position, [id, exchange]] of [...exchanges].entries()) {
+      if (exchange.isReported || !(exchange.record || answered.has(id))) continue;
+      exchange.isReported = true;
+      const { body, ...record } = journal[position]!;
+      const issue = issues.find(({ request }) => request === position + 1);
+      options.onEvent({ request: position + 1, ...record, ...(issue && { issue }) });
     }
   };
+  // AIMock does not journal unknown paths and answers some of them, so only the model endpoint
+  // reaches it. This server records everything else.
   const server = createServer((request, response) => {
+    received += 1;
+    const id = String(received);
     // Every request is journaled before its response starts, so whoever sees an effect of the
     // response also finds the event.
     const writeHead = response.writeHead;
     response.writeHead = function (this: typeof response, ...args: unknown[]) {
+      noteExchange(id);
       reportEvents();
       return Reflect.apply(writeHead, this, args);
     } as typeof writeHead;
@@ -201,26 +309,33 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     ].filter((value) => value !== undefined);
     if (credentials.some((value) => value !== options.apiKey)) foreignCredentials += 1;
     if (method === "POST" && path === profile.endpoint) {
-      received += 1;
-      const id = String(received);
       request.headers[REQUEST_ID] = id;
+      const wait: Wait = { over: new AbortController(), closed: new AbortController() };
+      waits.set(id, wait);
+      if (interruption) wait.over.abort(interruption);
+      response.once("close", () => {
+        waits.delete(id);
+        wait.over.abort(new Error("The agent closed the connection before the response."));
+        wait.closed.abort();
+      });
       response.once("finish", () => {
-        const outcome = decisions.get(id)?.outcome;
+        const outcome = exchanges.get(id)?.decision?.outcome;
         if (outcome?.kind === "step" && outcome.action === "reply") conversation.completeTurn();
       });
       mock
         .requestHandler(request, response)
-        // AIMock sends no response when the client disconnects during the upload.
-        .finally(reportEvents)
+        .finally(() => {
+          // AIMock sends no response when the client disconnects during the upload.
+          noteExchange(id);
+          reportEvents();
+        })
         .catch((error: unknown) => {
           response.destroy(error instanceof Error ? error : new Error(String(error)));
         });
       return;
     }
-    strays.push({
-      before: mock.getRequests().length,
-      record: { method, path, status: STRAY_STATUS, outcome: { kind: "rejected" }, toolResults: [] },
-    });
+    const outcome: Outcome = { kind: "rejected" };
+    noteExchange(id, { record: { method, path, status: STRAY_STATUS, outcome, toolResults: [] } });
     request.resume();
     response.writeHead(STRAY_STATUS, { "content-type": "application/json" });
     response.end(JSON.stringify({ error: { message: "determinalism: unknown path" } }));
@@ -241,6 +356,7 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     expectPrompt: (prompt) => conversation.expectPrompt(prompt),
     checkNextTurn: () => conversation.checkNextTurn(),
     isTurnComplete: () => conversation.isTurnComplete,
+    checkpointFailure: () => failure,
     verify: () => {
       const verification = verify();
       if (foreignCredentials > 0) {
@@ -253,8 +369,18 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
       }
       return verification;
     },
+    interrupt,
+    interruptAfter: (timeoutMs, reason) => {
+      const timer = setTimeout(() => interrupt(reason), timeoutMs);
+      limit = { end: performance.now() + timeoutMs, reason, timer };
+    },
     stop: () =>
       (stopped ??= (async () => {
+        clearTimeout(limit?.timer);
+        for (const { over, closed } of waits.values()) {
+          over.abort(new Error("The session ended."));
+          closed.abort();
+        }
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
         server.closeAllConnections();
         await closed;
@@ -293,55 +419,78 @@ function reject({ rejectStatus }: AgentProfile): FixtureResponse {
   };
 }
 
+/** A handler can throw any value, also an error of another realm or a value that has no text. */
+function textOf(thrown: unknown): string {
+  try {
+    const message = (thrown as { message?: unknown } | null | undefined)?.message;
+    if (typeof message === "string") return message;
+    return typeof thrown === "string" ? thrown : inspect(thrown);
+  } catch {
+    return "The handler threw a value that cannot be shown.";
+  }
+}
+
 function verifyJournal(
   conversation: ConversationState,
   profile: AgentProfile,
   entries: readonly JournalEntry[],
-  strays: readonly StrayRequest[],
-  decisions: ReadonlyMap<string, Decision>,
+  exchanges: ReadonlyMap<string, Exchange>,
 ): ModelVerification {
-  const requests = entries.map((entry): { record: JournalRecord; refusal: Refusal | undefined } => {
-    // AIMock answers malformed bodies itself, without a decision.
-    const decision = decisions.get(entry.headers[REQUEST_ID] ?? "");
-    const { method, path, requestBody: body, response } = entry;
-    const { status } = response;
-    const parsed = profile.parseRequest(body);
-    const record: JournalRecord = {
-      method,
-      path,
-      status,
-      outcome: decision?.outcome ?? { kind: "rejected" },
-      toolResults: parsed?.toolResults ?? [],
-      body,
-    };
-    if (decision) return { record, refusal: "refusal" in decision ? decision.refusal : undefined };
-    const message = parsed ? `AIMock refused it (status ${status})` : notModelRequest(record);
-    return { record, refusal: { code: "unexpected-request", message } };
-  });
-  // From the last to the first, so an insertion does not shift the positions still to come.
-  for (const { before, record } of strays.toReversed()) {
-    const message = notModelRequest(record);
-    requests.splice(before, 0, { record, refusal: { code: "unexpected-request", message } });
-  }
-  const refusals = requests.flatMap(({ record, refusal }, index): Issue[] => {
-    if (!refusal) return [];
+  const answered = new Map(entries.map((entry) => [entry.headers[REQUEST_ID], entry]));
+  const issues: Issue[] = [];
+  const journal = [...exchanges].map(([id, exchange], index): JournalRecord => {
+    const { decision } = exchange;
+    const record = { ...(exchange.record ?? toRecord(exchange, answered.get(id), profile)) };
+    const refusal = decision ? "refusal" in decision && decision.refusal : refusalOf(record, profile);
+    if (!refusal) return record;
     const request = index + 1;
-    const { code, message, ...position } = refusal;
-    const text = `Request ${request} was rejected: ${message}.`;
-    const issue: Issue = { code, message: text, request, ...position };
+    const { code, message, turn, step } = refusal;
+    const details = "detail" in refusal ? ` ${refusal.detail}` : "";
+    const issue: Issue = {
+      code,
+      message: `Request ${request} was rejected: ${message}.${details}`,
+      request,
+      ...(turn !== undefined && { turn }),
+      ...(step !== undefined && { step }),
+    };
+    issues.push(issue);
     // Without turns, the records keep their form.
-    if (conversation.hasTurns) record.issue = issue;
-    return [issue];
+    return conversation.hasTurns ? { ...record, issue } : record;
   });
-  const missing = conversation.missing.map(({ position, action }): Issue => {
+  for (const { position, action } of conversation.missing) {
     const message = `${capitalize(describePosition(position))} (${action}) was never served.`;
-    return { code: "missing-step", message, ...position };
-  });
-  return { journal: requests.map(({ record }) => record), issues: [...refusals, ...missing] };
+    issues.push({ code: "missing-step", message, ...position });
+  }
+  return { journal, issues };
 }
 
-function notModelRequest({ method, path, status }: JournalRecord): string {
-  return `${method} ${path} (status ${status}) is not a model request`;
+/** Without an entry in the journal of AIMock, the request has no response yet. */
+function toRecord(
+  { sent, decision }: Exchange,
+  entry: JournalEntry | undefined,
+  profile: AgentProfile,
+): JournalRecord {
+  const body = entry ? entry.requestBody : sent?.body;
+  const refusal = decision && "refusal" in decision ? decision.refusal : undefined;
+  const wasInterrupted = refusal !== undefined && "isInterrupted" in refusal && refusal.isInterrupted;
+  return {
+    method: entry?.method ?? "POST",
+    // The URL can have a credential, which AIMock masks only in its journal. Its path is the endpoint.
+    path: entry?.path ?? profile.endpoint,
+    // Nobody received the response to a request whose checkpoint was interrupted.
+    status: wasInterrupted ? 0 : (entry?.response.status ?? 0),
+    outcome: decision?.outcome ?? { kind: "rejected" },
+    toolResults: profile.parseRequest(body)?.toolResults ?? [],
+    body,
+  };
+}
+
+/** Explains a request without a decision: AIMock answers malformed bodies itself. */
+function refusalOf({ method, path, status, body }: JournalRecord, profile: AgentProfile): Refusal {
+  const message = profile.parseRequest(body)
+    ? `AIMock refused it (status ${status})`
+    : `${method} ${path} (status ${status}) is not a model request`;
+  return { code: "unexpected-request", message };
 }
 
 function listen(server: Server): Promise<void> {

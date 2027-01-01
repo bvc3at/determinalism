@@ -1,9 +1,13 @@
 import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { AgentConfig, AgentProfile, BackgroundRule, Permissions } from "./agents/profile.ts";
 import { createArtifacts, type SessionArtifacts, saveArtifacts } from "./artifacts.ts";
+import type { CheckpointWait } from "./conversation.ts";
 import { SetupError } from "./errors.ts";
+import { createSnapshots, type History, type TakeSnapshot } from "./history.ts";
 import {
   type Issue,
+  type IssueCode,
   type JournalRecord,
   type ModelEvent,
   type ModelServer,
@@ -11,13 +15,29 @@ import {
 } from "./model.ts";
 import { readVersion, resolveExecutable } from "./process.ts";
 import { createSandbox, discardSandbox, type Sandbox } from "./sandbox.ts";
-import { copyModel, type Model } from "./scenario.ts";
+import { copyModel, isConversation, type Model } from "./scenario.ts";
+import { reasonOf } from "./signal.ts";
 
 const API_KEY = "determinalism-dummy-key";
 /** Defaults that the caller may replace, because they do not isolate the run. */
 const REPLACEABLE = new Set(["PATH", "SHELL", "LANG", "TZ", "NO_COLOR"]);
 /** Not set by the session, but it would lead tmux past the private TMUX_TMPDIR. */
 const FORBIDDEN = new Set(["TMUX"]);
+
+/** What a checkpoint handler gets. */
+export interface Checkpoint {
+  name: string;
+  /** Turn of the conversation, from 1. Always 1 when the model is a single scenario. */
+  turn: number;
+  /** The transcripts as they are now. */
+  history: History;
+}
+
+/**
+ * Called when the model got the request that follows a checkpoint, and before it answers. The agent gets
+ * the response when the handler is done. When the handler fails, it gets none, and the session fails.
+ */
+export type CheckpointHandler = (checkpoint: Checkpoint) => void | Promise<void>;
 
 /** What a session needs without an agent CLI. */
 export interface ModelSessionOptions {
@@ -29,6 +49,8 @@ export interface ModelSessionOptions {
   files?: Readonly<Record<string, string>>;
   /** Extra optional requests to accept, next to the ones that the agent profile knows. */
   background?: readonly BackgroundRule[];
+  /** What to do at the checkpoints of the model, by name. A checkpoint without a handler does not wait. */
+  checkpoints?: Readonly<Record<string, CheckpointHandler>>;
   /** Directory for the saved files. Default: a new directory in the system temp directory. */
   artifactsDir?: string;
 }
@@ -80,6 +102,8 @@ export interface Preparation {
   apiKey: string;
   /** A driver can add the paths of its own files. */
   artifacts: SessionArtifacts;
+  /** Snapshots of the transcripts until the session ends, or until `ended` resolves with a reason. */
+  historyUntil(ended?: Promise<Error>): History;
   /** Verifies the exchange, saves the evidence and releases everything. Call it once. */
   conclude(evidence?: Evidence): Promise<SessionResult>;
   /** Releases everything after `error`, when the agent never ran and there is nothing to save. */
@@ -112,14 +136,39 @@ export async function prepareSession(
     throw new SetupError('"args" must be a list of strings.');
   }
   const model = copyModel(options.model);
+  const handlers = copyHandlers(options.checkpoints ?? {}, model);
   const binary = options.withAgent ? await resolveExecutable(options.binary ?? profile.name) : undefined;
 
   const sandbox = await orSetupError("create the sandbox", createSandbox(options.files ?? {}));
   let server: ModelServer | undefined;
+  const end = new AbortController();
+  const sessionEnded = reasonOf(end.signal);
+  let takeSnapshot: TakeSnapshot | undefined;
+  /** Snapshots that can still change the saved files. */
+  const snapshots = new Set<Promise<string[]>>();
+  const historyUntil = (ended = sessionEnded): History => ({
+    snapshot: async (snapshotOptions = {}) => {
+      if (!takeSnapshot) throw new Error("The session is not open yet.");
+      const snapshot = takeSnapshot(snapshotOptions, Promise.race([sessionEnded, ended]));
+      snapshots.add(snapshot);
+      try {
+        return await snapshot;
+      } finally {
+        snapshots.delete(snapshot);
+      }
+    },
+  });
+  const checkpoints = new Map(
+    [...handlers].map(([name, handler]): [string, CheckpointWait] => [
+      name,
+      async ({ turn = 1 }, ended) => handler({ name, turn, history: historyUntil(ended) }),
+    ]),
+  );
   /** What the version check could not clean up. Reported also when a later step fails. */
   const cleanup: Issue[] = [];
   const discard = async (error: unknown) => {
     await server?.stop();
+    end.abort(new Error("The session has already ended."));
     await discardSandbox(sandbox, error);
     if (!(error instanceof Error)) return;
     for (const { message } of cleanup) error.message += `\n${message}`;
@@ -135,6 +184,7 @@ export async function prepareSession(
         apiKey: API_KEY,
         permissions,
         background: options.background ?? [],
+        checkpoints,
         ...(options.onEvent && { onEvent: options.onEvent }),
       }),
     );
@@ -160,10 +210,17 @@ export async function prepareSession(
       "create the artifact directory",
       createArtifacts(options.artifactsDir),
     );
+    takeSnapshot = createSnapshots(config.transcripts, join(artifacts.dir, "snapshots"));
     const prepared = { sandbox, server, env, agent, apiKey: API_KEY, artifacts };
     return {
       ...prepared,
-      conclude: (evidence = {}) => {
+      historyUntil,
+      conclude: async (evidence = {}) => {
+        // The server first, so that it knows why a checkpoint ends.
+        void server?.stop();
+        end.abort(new Error("The session has already ended."));
+        // The caller can use the saved files after the session, so nothing may write to them then.
+        await Promise.allSettled(snapshots);
         const issues = [...cleanup, ...(evidence.issues ?? [])];
         const agentInfo = { agent: profile.name, version: agent?.version };
         return conclude(prepared, config, agentInfo, started, { ...evidence, issues });
@@ -181,6 +238,38 @@ export async function prepareSession(
   }
 }
 
+/** Rejects a handler that could never run, because of a wrong name. */
+function copyHandlers(
+  handlers: Readonly<Record<string, CheckpointHandler>>,
+  model: Model,
+): Map<string, CheckpointHandler> {
+  const turns = isConversation(model) ? model.turns : [model];
+  const names = new Set(
+    turns.flatMap(({ steps }) => steps.flatMap((step) => (step.type === "checkpoint" ? step.name : []))),
+  );
+  const copies = new Map(Object.entries(handlers));
+  for (const [name, handler] of copies) {
+    if (!names.has(name)) {
+      const known = names.size === 0 ? "It has none" : `It has ${[...names].map(quote).join(", ")}`;
+      throw new SetupError(`"checkpoints": the model has no checkpoint ${quote(name)}. ${known}.`);
+    }
+    if (typeof handler !== "function") {
+      throw new SetupError(`"checkpoints": the handler for ${quote(name)} must be a function.`);
+    }
+  }
+  return copies;
+}
+
+function quote(text: string): string {
+  return JSON.stringify(text);
+}
+
+/** The error that explains a failed session best, for the `cause` of the error that reports it. */
+export function causeOf({ server }: Pick<Preparation, "server">): ErrorOptions {
+  const failure = server.checkpointFailure();
+  return failure ? { cause: failure.cause } : {};
+}
+
 async function conclude(
   { server, sandbox, artifacts }: Pick<Preparation, "server" | "sandbox" | "artifacts">,
   config: AgentConfig,
@@ -193,15 +282,18 @@ async function conclude(
     // First, so that the evidence cannot miss a late request.
     await server.stop();
     const { journal, issues: modelIssues } = server.verify();
+    // Consequences of the other issues, so they come last.
+    const late = new Set<IssueCode>(["missing-step"]);
+    // The agent is gone, and the driver knows why.
+    if (server.checkpointFailure()?.isInterrupted) late.add("checkpoint");
     result = {
       ...agent,
       durationMs: Math.round(performance.now() - started),
       journal,
-      // Missing steps are usually a consequence of the other issues, so they come last.
       issues: [
-        ...modelIssues.filter(({ code }) => code !== "missing-step"),
+        ...modelIssues.filter(({ code }) => !late.has(code)),
         ...(evidence.issues ?? []),
-        ...modelIssues.filter(({ code }) => code === "missing-step"),
+        ...modelIssues.filter(({ code }) => late.has(code)),
       ],
       artifacts,
       sandboxRoot: sandbox.root,
