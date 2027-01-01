@@ -47,6 +47,15 @@ The tested versions of both agents continue a conversation by its ID, and send i
 A restart is possible only between two turns. The library does not test how an agent recovers from a crash in the
 middle of a turn, and a conversation ends with its session.
 
+### Forks
+
+[`fork()`](terminal.md#fork-the-conversation) starts `codex fork <id>` or `claude --resume <id> --fork-session`, followed by
+the address of its model server for Codex, or the scripted tools for Claude Code, and by your `args`. With the tested
+versions, the first process can go on at the same time. Turns at the same time, and forks of a fork, are not supported.
+
+`fork()` needs an agent that saves the ID of a response in its transcript. Both tested versions do. Otherwise it fails at
+its time limit.
+
 ### Checkpoints
 
 With the tested versions of both agents, these records are on the disk while the model holds a response: the

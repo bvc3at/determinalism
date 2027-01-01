@@ -15,12 +15,15 @@ const file = join(directory, "launch.json");
 for (const end = performance.now() + WAIT_MS; !existsSync(file); await delay(POLL_MS)) {
   if (!existsSync(directory) || performance.now() > end) process.exit(1);
 }
-const { command, args, env, pid } = JSON.parse(readFileSync(file, "utf8")) as AgentLaunch & {
+const { command, args, env, cwd, pid } = JSON.parse(readFileSync(file, "utf8")) as AgentLaunch & {
   pid: number;
 };
+// This process works in the directory above it, because not every system can remove a directory that is in use.
 rmSync(directory, { recursive: true });
 if (pid !== process.pid) {
   process.stderr.write(`The terminal driver reported the process ${pid} instead of ${process.pid}.\n`);
   process.exit(1);
 }
+// Until now, the working directory showed the library which process this is.
+process.chdir(cwd);
 process.execve!(command, [command, ...args], env);

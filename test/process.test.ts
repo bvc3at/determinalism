@@ -379,7 +379,8 @@ test("the ID of a group is no proof after a list that was too late", { skip: !is
   });
   const targets = catchSignals(t);
   const args = ["-c", 'echo $$ > "$0"; sleep 1', path];
-  const options = { command: "/bin/sh", args, cwd: "/", env: {}, sandboxRoot: NOWHERE };
+  // A launch of an earlier test that was never released would be a sibling in the same sandbox.
+  const options = { command: "/bin/sh", args, cwd: "/", env: {}, sandboxRoot: join(directory, "run") };
   const result = await runProcess({ ...options, timeoutMs: 300 });
   assert.deepEqual([result.timedOut, result.exitCode, lists, targets], [true, 0, 2, []]);
   // The later list does not replace the reason of the first one.

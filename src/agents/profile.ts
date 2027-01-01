@@ -56,6 +56,11 @@ export interface AgentConfig {
   transcripts: string;
 }
 
+export interface Connection {
+  env: Record<string, string>;
+  args: string[];
+}
+
 export interface HeadlessContext {
   prompt: string;
   /** Scratch directory outside the workspace. */
@@ -101,6 +106,13 @@ export interface TerminalProfile {
   quitKeys: readonly string[];
   /** Command line that continues a conversation of the agent. `args` are the ones of the first start. */
   resumeArgs(conversationId: string, args: readonly string[]): string[];
+  /** Command line that continues a copy of a conversation under a new ID, and leaves the conversation as it is. */
+  forkArgs(conversationId: string, args: readonly string[]): string[];
+  /**
+   * Gives a process a model server and scripted tools of its own. The files of `configure()` stay as they are, because
+   * the other conversations of the run use them at the same time.
+   */
+  connect(context: Pick<ConfigContext, "modelUrl" | "tools" | "permissions">): Connection;
 }
 
 /** Everything that is specific to one agent CLI. */

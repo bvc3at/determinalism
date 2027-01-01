@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { inspect } from "node:util";
@@ -8,11 +9,13 @@ import {
   ConversationState,
   capitalize,
   describePosition,
+  type ForkPoint,
   type MismatchCode,
   type PlannedStep,
   type Position,
   type PromptOptions,
   type Refusal,
+  type SaidOutput,
 } from "./conversation.ts";
 import type { Model, Step } from "./scenario.ts";
 import { reasonOf } from "./signal.ts";
@@ -88,6 +91,8 @@ export interface ModelOptions {
   prompt: string | undefined;
   apiKey: string;
   permissions?: Permissions;
+  /** Where the conversation begins when the agent forks it from another one. */
+  fork?: ForkPoint | undefined;
   background?: readonly BackgroundRule[];
   /** What to wait for at the checkpoints of the model, by name. */
   checkpoints?: ReadonlyMap<string, CheckpointWait>;
@@ -108,6 +113,12 @@ export interface ModelServer {
   expectPrompt(prompt: string, options?: PromptOptions): void;
   /** The agent's own ID of the conversation that has the last step. */
   conversationId(): string | undefined;
+  /** The agent's own IDs of all conversations in which it started a turn. */
+  conversationIds(): string[];
+  /** What the model said so far in the conversation that has the last step. */
+  outputs(): readonly SaidOutput[];
+  /** The ID of the last reply. No other reply has it, so a transcript with it has the whole turn. */
+  replyId(): string | undefined;
   /** Throws when the model has no turn for another prompt. */
   checkNextTurn(): void;
   /** Tells whether the agent received the whole reply of every turn that has a prompt. */
@@ -175,8 +186,8 @@ const REQUEST_ID = "x-determinalism-request";
 
 /** Starts a fresh model server on loopback. All of its state belongs to one run. */
 export async function startModel(options: ModelOptions): Promise<ModelServer> {
-  const { profile, model, workspace, permissions = "scenario" } = options;
-  const conversation = new ConversationState({ model, profile, workspace, permissions });
+  const { profile, model, workspace, permissions = "scenario", fork } = options;
+  const conversation = new ConversationState({ model, profile, workspace, permissions, fork });
   if (options.prompt !== undefined) conversation.expectPrompt(options.prompt);
 
   // A copy, because the caller can change its list during the session.
@@ -186,13 +197,16 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     reply,
   }));
 
+  let replyId: string | undefined;
   const decide = (request: ModelRequest): Decision & { step?: PlannedStep } => {
     const step = conversation.take(request);
     if (step) {
+      const id = step.action === "reply" ? `msg_det_${randomUUID()}` : undefined;
+      replyId = id ?? replyId;
       return {
         step,
         outcome: { kind: "step", ...step.position, action: step.action },
-        response: toResponse(step),
+        response: { ...toResponse(step), ...(id !== undefined && { id }) },
       };
     }
     const rule = findBackgroundRule(request, profile, background);
@@ -370,6 +384,9 @@ export async function startModel(options: ModelOptions): Promise<ModelServer> {
     tools: conversation.tools,
     expectPrompt: (prompt, promptOptions) => conversation.expectPrompt(prompt, promptOptions),
     conversationId: () => conversation.nativeId,
+    conversationIds: () => conversation.nativeIds,
+    outputs: () => conversation.outputs,
+    replyId: () => replyId,
     checkNextTurn: () => conversation.checkNextTurn(),
     isTurnComplete: () => conversation.isTurnComplete,
     checkpointFailure: () => failure,

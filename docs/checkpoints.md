@@ -42,7 +42,7 @@ The model first checks the request that asks for the response. In the example, t
   turn. It has no number, so it does not change the step numbers or the call IDs.
 - **Without a handler,** a checkpoint does nothing. The same scenario works with and without handlers, and also
   with `determinalism with`. A handler for a name that the model does not have is a `SetupError`.
-- **With every session.** `run()`, `open()`, `openModel()` and `openTerminal()` take `checkpoints`.
+- **With every session.** `run()`, `open()`, `openModel()`, `openTerminal()` and `fork()` take `checkpoints`.
 - **At the same time,** the agent can go on with other work. The model still answers
   [background requests](scenarios.md#background-requests), such as one for a title.
 - **In the journal,** the request that waits has the status 0. Its `outcome` already names the step, but the step
@@ -54,7 +54,9 @@ The model first checks the request that asks for the response. In the example, t
 
 When the handler throws, the agent gets an error and never the held response. The session fails with the
 issue `checkpoint`, and the `cause` of the `RunError`, `SessionError` or `TerminalError` is the error that the
-handler threw. In a terminal, every wait ends at once with a `ScreenError` that has the same `cause`.
+handler threw. In a terminal, every wait of this terminal ends at once with a `ScreenError` that has the same `cause`.
+With a [fork](terminal.md#fork-the-conversation), the other conversation can go on. When the parent ends the fork, the
+result of the parent also has the issue.
 
 The checkpoint also fails when the agent closes the connection or the session ends before the handler is done.
 The library cannot stop your function then. A snapshot that it waits for ends with a `SnapshotError`, and you end
@@ -88,6 +90,9 @@ const paths = await terminal.history.snapshot({ until: (paths) => hasReply(paths
 - **The last line can be incomplete,** even in the middle of a character. Read only complete lines in `until`. To
   test your parser with incomplete lines, write a part of a saved copy to a file.
 - **Files are copied one after the other,** so two files can come from different moments.
+- **After a [fork](terminal.md#fork-the-conversation),** a snapshot of each terminal has the transcripts of all
+  conversations of the session. First select the file by the `conversationId` from `journal()`, which is in its name, and
+  then look for the record.
 - **Copies stay** in `snapshots/1`, `snapshots/2` and so on in the [saved files](runs.md#saved-files). Below that
   directory, a copy has the same path as the final one below `transcripts`. A parser can use the file name to
   recognize a transcript. Each new copy replaces the one that `until` rejected, at the same path. So read what you
