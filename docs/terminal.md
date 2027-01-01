@@ -77,7 +77,7 @@ ends, so you can still call `approve()` or `deny()`. A second `send()` at the sa
 
 | Member | Meaning |
 | --- | --- |
-| `ready()` | Waits until the agent accepts a prompt and no longer works on an earlier one |
+| `ready()` | Waits until the agent received the last reply of its turn, is idle and accepts a prompt. After `deny()`, the screen alone decides |
 | `send(prompt)` | Waits until the agent is ready, enters the prompt without the whitespace around it, and submits it. A session takes one prompt per turn. The prompt needs at least one letter or digit. It must not contain tabs or other control characters, except `\n` for a new line |
 | `expect(text)` | Waits until the agent shows a string or a match of a regular expression |
 | `approve()`, `deny()` | Waits until the agent asks for a permission, and grants it once or cancels it |
@@ -96,6 +96,8 @@ ends, so you can still call `approve()` or `deny()`. A second `send()` at the sa
   the whole call. The default is 30 seconds. For `send()`, this includes the time until the agent is ready.
   The limit of the session ends every wait. A wait that fails throws a `ScreenError` with the last screen and
   with the requests that the model rejected. No fixed delays are needed.
+- **Turns that never end.** When the model rejected a request, or when you interrupt the agent with keys through
+  `tui`, its turn has no last reply. Then `ready()` fails at its limit, also when the agent looks idle.
 - **Permissions.** With `permissions: "ask"`, Codex asks for every `shell()` step, and it runs an approved
   command outside its sandbox. Claude Code asks for the tools that change something. It does not ask for
   commands that it knows as harmless, such as `printf`.

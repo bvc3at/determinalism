@@ -211,7 +211,7 @@ describe("real agents in a terminal", { concurrency: 4, timeout: 90_000 }, () =>
       assert.equal(readFileSync(join(artifacts.workspace, "runs.txt"), "utf8"), "run\n".repeat(2));
     });
 
-    test(`${name}: only real progress holds back the next prompt`, async (t) => {
+    test(`${name}: only a turn that goes on holds back the next prompt`, async (t) => {
       // In a low terminal, this reply has the same place as the progress.
       const terminal = await open(t, agent, {
         model: conversation(
@@ -221,7 +221,11 @@ describe("real agents in a terminal", { concurrency: 4, timeout: 90_000 }, () =>
         rows: 15,
       });
       await terminal.send("Go");
-      while (!existsSync(join(terminal.workspace, "started.txt"))) await delay(25);
+      const end = performance.now() + 30_000;
+      while (!existsSync(join(terminal.workspace, "started.txt"))) {
+        assert.ok(performance.now() < end, "The command did not start within 30 seconds.");
+        await delay(25);
+      }
       await assert.rejects(terminal.ready({ timeoutMs: 1_000 }), ScreenError);
       await terminal.send("Go on");
       const steps = terminal.journal().filter(({ outcome }) => outcome.kind === "step");

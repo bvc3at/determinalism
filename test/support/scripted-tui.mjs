@@ -3,7 +3,7 @@
 // earlier output, the prompt sign, the input area, and a status line with the title of the session.
 // SCRIPTED_TUI selects the behavior. The default is a correct run.
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -103,7 +103,7 @@ async function submit(prompt) {
       if (mode !== "instant") await delay(150);
       conversation.push("", `• ${message.content[0].text}`);
       draw();
-      if (mode === "finishes-late") await delay(600);
+      if (["finishes-late", "looks-idle"].includes(mode)) await delay(600);
       isBusy = false;
       draw();
       return;
@@ -144,6 +144,15 @@ async function run(call) {
     conversation.push("• Running");
     draw();
     return undefined;
+  }
+  if (mode === "looks-idle") {
+    // Without its progress, while the command still runs. The test ends the command with a file.
+    isBusy = false;
+    conversation.push("", "• Running");
+    draw();
+    for (let i = 0; i < 600 && !existsSync("continue.txt"); i += 1) await delay(50);
+    isBusy = true;
+    draw();
   }
   writeFileSync("ran.txt", cmd);
   const output = mode === "wrong-output" ? "nothing" : "PROOF";

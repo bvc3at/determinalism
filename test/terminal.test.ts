@@ -1,7 +1,7 @@
 // Drives a scripted TUI through the public API, so it needs no agent CLI.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -134,6 +134,8 @@ describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
     await terminal.send("Go");
     await terminal.deny();
     await terminal.expect("Conversation interrupted");
+    // The turn has no end, and the agent takes input again.
+    await terminal.ready();
     const error = await terminal.finish().catch((reason: unknown) => reason);
     assert.ok(error instanceof TerminalError, String(error));
     assert.deepEqual(codes(error.result.issues), ["missing-step"]);
@@ -530,6 +532,52 @@ describe("terminal sessions", { concurrency: 4, timeout: 60_000 }, () => {
       assert.equal(existsSync(join(terminal.artifacts.workspace, "steered.txt")), false);
     });
   }
+
+  test("an agent that looks idle during its turn is not ready", async (t) => {
+    const terminal = await open(t, "looks-idle", { model: conversation(model, model) });
+    await terminal.send("Go");
+    await terminal.expect("Running");
+    const error = await screenError(terminal.ready({ timeoutMs: 500 }));
+    assert.match(error.message, /^The agent did not accept a prompt within 500 ms/);
+    assert.doesNotMatch(error.screen, /esc to interrupt/);
+    assert.deepEqual(served(terminal), ["1.1"]);
+    writeFileSync(join(terminal.workspace, "continue.txt"), "");
+    await terminal.ready();
+    assert.deepEqual(served(terminal), ["1.1", "1.2"]);
+    // This agent still shows its progress for some time after the reply.
+    const screen = await terminal.screen();
+    assert.match(screen, /• ALL-DONE/);
+    assert.doesNotMatch(screen, /esc to interrupt/);
+    await terminal.send("Go on");
+    await terminal.expect("ALL-DONE");
+    await terminal.finish();
+    assert.equal(existsSync(join(terminal.artifacts.workspace, "steered.txt")), false);
+  });
+
+  test("a screen from before the end of a turn does not make the agent ready", async (t) => {
+    const terminal = await open(t, "looks-idle");
+    await terminal.send("Go");
+    await terminal.expect("Running");
+    const { tui } = terminal;
+    const { state } = tui;
+    const read = () => Reflect.apply(state, tui, []);
+    let isHeld = false;
+    t.mock.method(tui, "state", async () => {
+      const screen = await read();
+      if (isHeld) return screen;
+      isHeld = true;
+      // The turn ends before the driver delivers this idle screen. The agent shows its progress again then.
+      writeFileSync(join(terminal.workspace, "continue.txt"), "");
+      for (let i = 0; i < 400 && !(await read()).text.includes("• ALL-DONE"); i += 1) await delay(25);
+      return screen;
+    });
+    await terminal.ready();
+    assert.ok(isHeld);
+    const screen = await terminal.screen();
+    assert.match(screen, /• ALL-DONE/);
+    assert.doesNotMatch(screen, /esc to interrupt/);
+    await terminal.finish();
+  });
 
   test("a line that looks like progress counts as progress when its style is not known", async (t) => {
     const say = turn(reply("Working (3s • esc to interrupt)"));

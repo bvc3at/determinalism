@@ -76,7 +76,10 @@ export interface Terminal {
   readonly artifacts: TerminalArtifacts;
   /** The terminal itself, for input and checks that this interface does not offer. */
   readonly tui: TuiTest;
-  /** Waits until the agent accepts a prompt and no longer works on an earlier one. */
+  /**
+   * Waits until the agent accepts a prompt and no longer works on an earlier one. The agent must have received the
+   * last reply of its turn, except after `deny()`.
+   */
   ready(options?: WaitOptions): Promise<void>;
   /**
    * Waits until the agent finished the turn before and is ready, enters the prompt, submits it, and
@@ -202,6 +205,8 @@ class AgentTerminal implements Terminal {
   #turn = 0;
   #prompt: string | undefined;
   #isSending = false;
+  /** Number of the last turn that `deny()` ended. The agent does not ask the model for the rest of it. */
+  #deniedTurn = 0;
   #timedOut = false;
   /** Ends the calls that wait for the driver. On Linux, the end of the agent does not end its blocked input. */
   readonly #stopped = new AbortController();
@@ -419,6 +424,8 @@ class AgentTerminal implements Terminal {
         // The agents ignore keys for a moment after the question appears.
         if (now - pressed > KEY_MS) {
           pressed = now;
+          // Before the key, because the agent can take it even when the driver does not confirm it in time.
+          if (key === this.#profile.denyKey) this.#deniedTurn = this.#turn;
           await this.#input(() => this.tui.press(key), limit);
         }
         return undefined;
@@ -454,10 +461,19 @@ class AgentTerminal implements Terminal {
   }
 
   async #untilReady(limit: Limit): Promise<void> {
+    // The agent can look idle for a moment while a command of its turn runs, so the screen is not enough.
+    const isOver = () =>
+      this.#session.server.isTurnComplete() || (this.#turn > 0 && this.#deniedTurn === this.#turn);
+    // A screen from before the end of the turn proves nothing, so the turn must be over before the read.
+    let wasOver = isOver();
     await this.#until(
       "accept a prompt",
-      async (screen) =>
-        !screen.exit && this.#profile.isReady(screen.lines) && (await this.#isIdle(screen, limit)),
+      async (screen) => {
+        const isCurrent = wasOver && isOver();
+        wasOver = isOver();
+        if (!isCurrent || screen.exit || !this.#profile.isReady(screen.lines)) return false;
+        return this.#isIdle(screen, limit);
+      },
       limit,
     );
   }
