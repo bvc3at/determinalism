@@ -25,7 +25,8 @@ or `close()`. Repeated cleanup must leave the terminal alone.
 ## Environment
 
 The agent sees `PATH` and an otherwise fixed environment with a dummy key. It sees no other variable of
-the calling process.
+the calling process. `DETERMINALISM_LAUNCH_ID` is new for every process that the library starts. The cleanup uses it to
+recognize what the agent left behind. The library replaces a value of it in `env`.
 
 `env` adds variables and can replace `PATH`, `SHELL`, `LANG`, `TZ` and `NO_COLOR`. An entry that replaces
 any other default, such as `HOME`, a proxy, or the model address, throws a `SetupError`. The same
@@ -59,6 +60,15 @@ This check covers only requests that reach the local server.
 
 - Machine-wide agent settings that an administrator installed still apply.
 - A process that leaves its session, its parent, and the sandbox directory is not found by the cleanup.
+- A process that works in the sandbox can also belong to another program, such as a watcher that your test started.
+  The library stops it only when something [proves that the agent started it](architecture.md#terminal-ownership).
+  Otherwise it waits up to 2 seconds for its end, and then reports a `cleanup` issue with the process ID. Stop your own
+  programs in the workspace before you end or stop the agent.
+- On macOS, the library cannot see where a process comes from after its parent ended. When it did not find the process
+  before and has no other proof, it reports it and does not stop it. When the system answers slowly, a cleanup stops
+  after 2 seconds of checks and reports the processes that it did not check.
+- When the system does not list its processes within 5 seconds, the library cannot recognize what an agent that ended
+  left behind. It stops nothing then, and reports a `cleanup` issue.
 - If a signal kills a TypeScript caller, the agent and sandbox may remain. The `with` command handles
   SIGINT, SIGTERM and SIGHUP.
 

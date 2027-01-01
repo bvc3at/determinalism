@@ -27,6 +27,8 @@ check passed.
 - All steps were served, the agent exited with code 0 in time, and it reported the scripted reply.
 - No request to the model server carried an `x-api-key` or `Authorization` value other than the dummy
   key.
+- No process of the run is left. When one could not be stopped, or when nothing proves whether it belongs to
+  the agent, the run fails with a `cleanup` issue. See [Known limits](isolation.md#known-limits).
 
 ## What your test checks
 

@@ -65,16 +65,19 @@ Use a conversation in [a terminal](terminal.md#several-turns) or with
 [an agent that you start yourself](external.md#several-turns). `run()` and `determinalism with` play one
 turn and reject a conversation.
 
-- **A new turn needs its history.** The first request of a turn must have the prompt of this turn. After the
-  first turn, every request must also have all earlier tool calls and replies of the model, in the same order.
+- **A new turn needs its history.** The first request of a turn must have the prompt of this turn. Every request
+  after the first one must also come from the same conversation of the agent, and have all earlier tool calls and
+  replies of the model there, in the same order. A call must keep its tool and its input.
   A repeated request, a late result or a new conversation does not start or continue a turn, even when all
-  texts are the same.
+  texts are the same. The agent can continue its conversation [after a restart](terminal.md#restart-the-agent).
+  Your own program can also start a turn [in another conversation](external.md#several-conversations), or in a new
+  one, when it says which replies must be there.
 - **Call IDs.** A call ID is unique in the whole conversation. Leave out `id` in a turn that you use more than
   once. The generated IDs of the first turn are the same as those of the scenario on its own. Later turns also
   have the number of the turn in them.
 - **Results.** In the journal and in issues, `turn` and `step` name the position, both from 1. The journal record
-  of a rejected request has the reason in `issue`. A scenario on its own has only `step`, and its reasons are
-  only in the issues of the result.
+  of a rejected request has the reason in `issue`. `conversationId` is the ID that the agent gave to its
+  conversation. A scenario on its own has only `step`, and its reasons are only in the issues of the result.
 
 ## Background requests
 

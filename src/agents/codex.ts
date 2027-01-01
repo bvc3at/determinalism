@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type ModelRequest, parseResponsesRequest } from "../wire.ts";
+import { parseResponsesRequest, type RequestContent, textAt } from "../wire.ts";
 import type { AgentProfile } from "./profile.ts";
 
 const API_KEY_VARIABLE = "DETERMINALISM_API_KEY";
@@ -23,8 +23,10 @@ export const codexProfile: AgentProfile = {
   ],
 
   parseRequest(body) {
-    const request = parseResponsesRequest(body);
-    return request && withCommandStatus(request);
+    const content = parseResponsesRequest(body);
+    if (!content) return undefined;
+    const conversationId = textAt(body, "client_metadata", "thread_id");
+    return { ...withCommandStatus(content), conversationId };
   },
 
   toNativeCall(step, _workspace, permissions) {
@@ -115,6 +117,7 @@ export const codexProfile: AgentProfile = {
     approveKey: "Enter",
     denyKey: "Escape",
     quitKeys: ["Ctrl+C", "Ctrl+C", "Ctrl+C"],
+    resumeArgs: (conversationId, args) => ["resume", conversationId, ...args],
   },
 };
 
@@ -167,7 +170,7 @@ function isProgress(line: string): boolean {
  * Codex reports the status of a command as text above its output. A command that it refused or could
  * not start has no status, and then `isError` stays undefined.
  */
-function withCommandStatus(request: ModelRequest): ModelRequest {
+function withCommandStatus(request: RequestContent): RequestContent {
   return {
     ...request,
     toolResults: request.toolResults.map((result) => {

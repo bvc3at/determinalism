@@ -3,7 +3,8 @@
 // earlier output, the prompt sign, the input area, and a status line with the title of the session.
 // SCRIPTED_TUI selects the behavior. The default is a correct run.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -18,12 +19,30 @@ const endpoint = `${/^base_url = "(.+)"$/m.exec(config)[1]}/responses`;
 writeFileSync("environment.json", JSON.stringify(process.env));
 writeFileSync("arguments.json", JSON.stringify(process.argv.slice(2)));
 writeFileSync("pid.json", JSON.stringify(process.pid));
+appendFileSync(
+  "processes.jsonl",
+  `${JSON.stringify({ pid: process.pid, args: process.argv.slice(2) })}\n`,
+);
+
+/** Like the real CLI, it continues a conversation only by its ID. */
+const [command, resumedId] = process.argv.slice(2);
+const fileOf = (id) => join(process.env.CODEX_HOME, `${id}.json`);
+const isResumed = command === "resume";
+if (isResumed && (mode === "cannot-resume" || !existsSync(fileOf(resumedId)))) {
+  console.log(`No conversation with the ID ${resumedId}`);
+  process.exit(4);
+}
+const saved =
+  isResumed && mode !== "resumes-fresh"
+    ? JSON.parse(readFileSync(fileOf(resumedId), "utf8"))
+    : undefined;
+const id = saved && mode !== "resumes-copy" ? resumedId : randomUUID();
 
 // The banner has the words that the tests also expect as new output.
-const conversation = ["  Scripted TUI. An earlier session ended with ALL-DONE."];
+const conversation = saved?.conversation ?? ["  Scripted TUI. An earlier session ended with ALL-DONE."];
 /** What the agent sends to the model again in every request. */
-const history = [];
-let turn = 0;
+const history = saved?.history ?? [];
+let turn = saved?.turn ?? 0;
 let isBusy = false;
 let input = "";
 let status = "  ? for shortcuts";
@@ -52,14 +71,23 @@ function draw() {
   );
 }
 
-async function send(messages, tools = [{ type: "function", name: "exec_command", parameters: {} }]) {
+const commands = [{ type: "function", name: "exec_command", parameters: {} }];
+
+async function send(messages, tools = commands, threadId = id) {
   const response = await fetch(endpoint, {
     method: "POST",
     headers: {
       "content-type": "application/json",
       authorization: `Bearer ${process.env.DETERMINALISM_API_KEY}`,
     },
-    body: JSON.stringify({ model: "scripted", input: messages, tools }),
+    body: JSON.stringify({
+      model: "scripted",
+      input: messages,
+      tools,
+      ...(mode !== "sends-no-id" && {
+        client_metadata: { thread_id: mode === "sends-option" ? "--last" : threadId },
+      }),
+    }),
   });
   const body = await response.json();
   if (!response.ok) throw new Error(`model error ${response.status}: ${body.error.message}`);
@@ -90,7 +118,7 @@ async function submit(prompt) {
   if (mode === "crashes" || (mode === "crashes-later" && turn > 1)) process.exit(7);
   const title = `Generate a concise, single-line task title.\n\nUser prompt:\n${prompt}`;
   const nameSession = async () => {
-    const [item] = await send([user(title)], []);
+    const [item] = await send([user(title)], [], randomUUID());
     status = `  determinalism default · ${JSON.parse(item.content[0].text).title} ALL-DONE`;
   };
   // Real agents do not wait for the title, so it can arrive while a question is open.
@@ -112,6 +140,7 @@ async function submit(prompt) {
       if (mode === "folds-late") conversation.push("", "  └ Tip: Ask for help");
       draw();
       if (["finishes-late", "looks-idle"].includes(mode)) await delay(600);
+      writeFileSync(fileOf(id), JSON.stringify({ conversation, history, turn }));
       isBusy = false;
       draw();
       return;
@@ -183,7 +212,7 @@ function receive(data) {
     input = paste.replaceAll("\r", "\n");
     draw();
   } else if (data === "\x03") {
-    if (mode !== "ignores-quit") process.exit(0);
+    if (!mode.startsWith("ignores-quit")) process.exit(mode === "fails-on-quit" ? 5 : 0);
   } else if (data === "\r" && input !== "") {
     submit(input).catch((error) => {
       isBusy = false;
@@ -193,6 +222,8 @@ function receive(data) {
   }
 }
 
+// Only the recording keeps this line, because the TUI clears the screen. It tells the processes apart.
+console.log(`Process ${process.pid} starts`);
 process.stdin.setRawMode(true).setEncoding("utf8");
 if (mode !== "never-reads") process.stdin.on("data", receive);
 process.stdout.on("resize", draw);
@@ -201,7 +232,7 @@ if (mode === "ends-at-once") {
   console.log("no terminal for you");
   process.exit(3);
 }
-if (mode === "detaches") {
+if (mode.endsWith("detaches")) {
   // A command in its own session that also left the workspace.
   const { pid } = spawn("sleep", ["120"], { cwd: "/", detached: true, stdio: "ignore" });
   writeFileSync("command.json", JSON.stringify(pid));
@@ -209,7 +240,7 @@ if (mode === "detaches") {
 draw();
 // Without a reader, only a timer keeps the process alive.
 if (mode === "never-reads") setInterval(() => {}, 1_000);
-if (mode !== "never-ready") {
+if (mode !== "never-ready" && !(mode === "stuck-after-resume" && isResumed)) {
   await delay(Number(process.env.READY_MS ?? 200));
   status = "  determinalism default · /workspace";
   draw();

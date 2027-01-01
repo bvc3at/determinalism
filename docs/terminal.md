@@ -32,7 +32,7 @@ enters it.
 ## Several turns
 
 With a [conversation](scenarios.md#conversations), the session takes one prompt for each turn. All turns run
-in the same process.
+in the same process, unless you [restart the agent](#restart-the-agent).
 
 ```ts
 import { claude, conversation, reply, shell, turn } from "determinalism";
@@ -62,6 +62,58 @@ ends, so you can still call `approve()` or `deny()`. A second `send()` at the sa
 
 [`conversation.test.ts`](../examples/conversation.test.ts) tests a parser with such a session.
 
+## Restart the agent
+
+`stop()` ends the agent between two turns, and `resume()` starts it again. The new process continues the same
+conversation. With the model from above:
+
+```ts
+await terminal.send("Save a note");
+await terminal.expect("SAVED");
+
+await terminal.stop();
+const paths = await terminal.history.snapshot();
+await terminal.resume();
+
+await terminal.send("Read it", { history: { includes: ["SAVED"] } });
+await terminal.expect("It says one.");
+```
+
+- **What stays.** The workspace, the home of the agent, the model with its position, the journal and the history.
+  The time limit of the session goes on while the agent is stopped.
+- **The same conversation.** `resume()` uses the ID that the agent gave to its conversation, and never the newest
+  one in the directory. The next turn proves it: its requests must have the same ID and everything that the model
+  said before. A new or a wrong conversation fails, even when the screen looks right.
+- **Only after a turn.** `stop()` waits until the turn is complete and the agent is idle. When the turn does not
+  end, for example after `deny()`, `stop()` fails and the agent goes on. Every process needs a turn of its own before
+  `stop()`, also after `resume()`, because only a request shows which conversation the process has. `stop()` also works
+  after the last turn, for example to look at the history. `resume()` needs a turn that is left, and an ID that the
+  agent sent with its requests. Codex and Claude Code always send one.
+- **One call at a time.** Wait for `send()`, `stop()` and `resume()` before you call another one of them.
+- **When `stop()` fails,** the agent can still run, for example because it ignored the keys that end it. When it
+  ends a moment later, `resume()` works. When it ended but left a process that cannot be stopped, the error names this
+  process, and `resume()` tries to stop it again before it starts the agent. When the library could not list the
+  processes, something can still run that it does not know. Then `resume()` stays refused for the rest of the session,
+  and `close()` reports a `cleanup` issue. The same applies when a process has the group of the agent, or lost its
+  parent while the library looked and works outside the sandbox, and nothing proves that it belongs to the agent.
+- **When another program works in the workspace,** such as a watcher of your test, the library does not stop it. It
+  cannot tell whether the agent started it, so `stop()` ends the agent but fails with the ID of the process. Stop your
+  program, and then `resume()` works. Better, stop it before `stop()`.
+- **When `resume()` fails,** a new process can already belong to the session. If it only needs more time, wait
+  with `ready()`. In every case, `close()` ends what is left, or reports a `cleanup` issue when something can still
+  run. After a `SetupError`, no agent was started, and you can call `resume()` again.
+- **While the agent is stopped,** only `journal()`, `history`, `resume()`, `finish()` and `close()` work.
+- **After `resume()`,** the agent draws the earlier turns again. `expect()` searches the whole screen until the next
+  `send()`. The size of the terminal stays, also after `tui.resize()`, but `tui` is a new object.
+- **The earlier replies.** With `history`, the model also checks what it said before, when the first request of the
+  turn arrives. `send()` does not wait for this check. A request without the expected history is rejected, so
+  `finish()` fails and `close()` has an `unexpected-request` issue. Each text in `includes` must occur in an earlier
+  reply, and no text in `excludes` may. The prompt, the instructions and the tool calls do not count. Give at least
+  one text, and no empty one, or leave out `history`. Otherwise `send()` throws a `SetupError`. `send()` copies both
+  lists at once, so later changes to them have no effect.
+
+[`incremental-parser.test.ts`](../examples/incremental-parser.test.ts) follows a transcript across a restart.
+
 ## Terminal options
 
 `openTerminal()` takes the [run options](runs.md#options) except `prompt`. `model` can also be a
@@ -71,16 +123,17 @@ ends, so you can still call `approve()` or `deny()`. A second `send()` at the sa
 | --- | --- |
 | `cols`, `rows` | Size of the terminal, from 10 to 1000 each. Default: 120 and 40. In less than about 30 columns, the waits do not recognize the screen of Codex |
 | `permissions` | `"scenario"` lets the agent use the scripted tools without asking. `"ask"` makes it ask. Default: `"scenario"` |
-| `timeoutMs` | Time limit for the whole session, from the start of the agent. Default: 60 seconds |
+| `timeoutMs` | Time limit for the whole session, from the first start of the agent. Default: 60 seconds |
 
 ## Driving the terminal
 
 | Member | Meaning |
 | --- | --- |
 | `ready()` | Waits until the agent received the last reply of its turn, is idle and accepts a prompt. After `deny()`, the screen alone decides |
-| `send(prompt)` | Waits until the agent is ready, enters the prompt without the whitespace around it, and submits it. A session takes one prompt per turn. The prompt needs at least one letter or digit. It must not contain tabs or other control characters, except `\n` for a new line |
+| `send(prompt)` | Waits until the agent is ready, enters the prompt without the whitespace around it, and submits it. A session takes one prompt per turn. The prompt needs at least one letter or digit. It must not contain tabs or other control characters, except `\n` for a new line. The option `history` [checks the earlier replies](#restart-the-agent) |
 | `expect(text)` | Waits until the agent shows a string or a match of a regular expression |
 | `approve()`, `deny()` | Waits until the agent asks for a permission, and grants it once or cancels it |
+| `stop()`, `resume()` | Ends the agent after a turn, and [starts it again](#restart-the-agent) |
 | `resize(cols, rows)` | Changes the size of the terminal |
 | `screen()` | The text on the screen now |
 | `tui` | The [`TuiTest`](https://tui-test.dev/docs/api/javascript/) object of the driver, for other keys, the mouse, colors or screenshots |
@@ -93,12 +146,16 @@ ends, so you can still call `approve()` or `deny()`. A second `send()` at the sa
   the input area and the status line do not count. It sees what is on the screen, so text that scrolled out
   is not found, and Markdown appears as the agent draws it. A string also matches when it is wrapped between
   two words, but not when a word is split. Use a regular expression for that.
-- **Waiting.** `ready()`, `send()`, `expect()`, `approve()` and `deny()` take `{ timeoutMs }`, the limit for
-  the whole call. The default is 30 seconds. For `send()`, this includes the time until the agent is ready.
+- **Waiting.** `ready()`, `send()`, `expect()`, `approve()`, `deny()`, `stop()` and `resume()` take
+  `{ timeoutMs }`, the limit for the whole call. The default is 30 seconds. For `send()`, this includes the time
+  until the agent is ready. When `stop()` or `resume()` reaches its limit while a process ends or starts, the session
+  completes this in the background, and the next wait or `close()` waits for it.
   The limit of the session ends every wait. A wait that fails throws a `ScreenError` with the last screen and
   with the requests that the model rejected. No fixed delays are needed.
 - **Turns that never end.** When the model rejected a request, or when you interrupt the agent with keys through
   `tui`, its turn has no last reply. Then `ready()` fails at its limit, also when the agent looks idle.
+- **Start of the agent.** The driver has 15 seconds to report a new process, whatever the limit of the call is.
+  Without a valid answer, no agent starts, and `openTerminal()` or `resume()` throws a `SetupError`.
 - **Permissions.** With `permissions: "ask"`, Codex asks for every `shell()` step, and it runs an approved
   command outside its sandbox. Claude Code asks for the tools that change something. It does not ask for
   commands that it knows as harmless, such as `printf`.
@@ -113,10 +170,13 @@ ends, so you can still call `approve()` or `deny()`. A second `send()` at the sa
   assert.deepEqual(issues.map(({ code }) => code), ["missing-step"]);
   ```
 
-- **End of the agent.** The library asks the agent to quit, then stops it and its remaining processes. An
-  agent that ended earlier with an exit code other than 0 fails the session. The time limit of the session
-  stops the agent, but only `finish()` or `close()` saves the files and deletes the sandbox. Keep `close()`
-  in a `finally` block.
+- **End of the agent.** The library asks the agent to quit, then stops it and its remaining processes. It stops only
+  a process that it can still recognize. When it cannot list the processes, or cannot prove that one of them
+  belongs to the agent, it reports a `cleanup` issue, and something can still run. An agent that ended earlier with an
+  exit code other than 0 fails the session. After the library asked it to quit,
+  also in `stop()`, its exit code does not fail the session. To check it, read `exitCode` in `result.processes`.
+  The time limit of the session stops the agent, but only `finish()` or `close()` saves the files and deletes the
+  sandbox. Keep `close()` in a `finally` block.
 
 ## Saved files
 
@@ -124,3 +184,8 @@ Alongside the [common artifacts](runs.md#saved-files), the terminal saves the la
 shutdown in `screen.txt` and an asciicast recording in `terminal.cast`. Read their paths from
 `result.artifacts.screen` and `result.artifacts.recording`. Both files can contain prompts, local paths
 and tool output. Review them before sharing them.
+
+After a restart, these two files come from the last process of the agent. The files of the processes before have a
+number, such as `screen-1.txt` and `terminal-1.cast`. `result.processes` and `report.json` list every process of the
+agent in order, with its `pid`, `exitCode`, `screen` and `recording`. `exitCode` is `null` when a signal ended the
+process, or when the terminal did not report its end. `result.exitCode` is the one of the last process.

@@ -60,12 +60,16 @@ try {
     join(project, "types.ts"),
     `import * as api from "${name}";
 import {
-  type Checkpoint, checkpoint, codex, conversation, type History, type Model, reply, type Session, shell, turn,
+  type Checkpoint, checkpoint, codex, conversation, type History, type HistoryExpectation, type Model, reply,
+  type Session, shell, turn,
 } from "${name}";
 export const names: string[] = Object.keys(api);
 const again = turn(shell("ls"), reply("DONE"));
 export const model: Model = conversation(again, again);
 export const announce = (session: Session): void => session.expectPrompt("Again");
+const history: HistoryExpectation = { includes: ["DONE"], excludes: ["OTHER"] };
+export const change = (session: Session): void => session.expectPrompt("Again", { history });
+export const ids = (session: Session) => session.journal().map(({ conversationId }) => conversationId);
 export const run = () => codex.run({ model: again, prompt: "Go" });
 const held = turn(shell("ls"), checkpoint("listed"), reply("DONE"));
 const listed = async ({ history }: Checkpoint) => void (await history.snapshot({ until: (paths) => paths.length > 0 }));
@@ -107,11 +111,14 @@ const again = turn(shell("printf PROOF", { expect: "PROOF" }), reply("ALL-DONE")
 const binary = ${JSON.stringify(join(root, "test/support/scripted-tui.mjs"))};
 const terminal = await openTerminal(codex, { model: conversation(again, again), binary });
 try {
-  for (const prompt of ["Go", "Go"]) {
-    await terminal.send(prompt);
-    await terminal.expect("ALL-DONE");
-  }
-  const { journal } = await terminal.finish();
+  await terminal.send("Go");
+  await terminal.expect("ALL-DONE");
+  await terminal.stop();
+  await terminal.resume();
+  await terminal.send("Go", { history: { includes: ["ALL-DONE"] } });
+  await terminal.expect("ALL-DONE");
+  const { journal, processes } = await terminal.finish();
+  assert.equal(processes.length, 2);
   assert.equal(journal.filter(({ outcome }) => outcome.kind === "step").length, 4);
 } finally {
   await terminal.close();
@@ -129,9 +136,11 @@ try {
   await writeFile(
     join(project, "terminal-types.ts"),
     `import { codex, conversation, reply, turn } from "${name}";
-import { openTerminal, type Terminal, type TerminalOptions } from "${name}/terminal";
+import { openTerminal, type Terminal, type TerminalOptions, type TerminalProcess } from "${name}/terminal";
 export const options: TerminalOptions = { model: conversation(turn(reply("DONE"))) };
 export const open = (): Promise<Terminal> => openTerminal(codex, options);
+export const restart = (terminal: Terminal): Promise<void> => terminal.stop().then(() => terminal.resume());
+export const list = async (terminal: Terminal): Promise<TerminalProcess[]> => (await terminal.finish()).processes;
 `,
   );
   // The declarations of the driver use Symbol.asyncDispose, which es2023 does not have.

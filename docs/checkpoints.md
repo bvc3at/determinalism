@@ -73,7 +73,8 @@ the output or the history of the agent for that.
 | `until(paths)` | Takes new copies until this function returns `true`. The result is exactly the copies that it accepted. An error that it throws ends the wait |
 | `timeoutMs` | Time limit for the whole call. Default: 30 seconds |
 
-Besides the handlers, `openTerminal()` and `open()` offer `history` at any time before the session ends.
+Besides the handlers, `openTerminal()` and `open()` offer `history` at any time before the session ends,
+also while the agent is [stopped](terminal.md#restart-the-agent).
 
 ```ts
 await terminal.send("Read it");

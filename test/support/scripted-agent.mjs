@@ -7,10 +7,12 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const mode = process.env.SCRIPTED_AGENT ?? "correct";
+/** A process that the library leaves behind ends by itself. Longer than any cleanup in the tests. */
+const LEFTOVER_MS = 60_000;
 
 if (process.argv.includes("--version")) {
   if (mode === "broken-version") {
-    const command = "setInterval(() => {}, 1000)";
+    const command = `setTimeout(() => {}, ${LEFTOVER_MS})`;
     const child = spawn(process.execPath, ["-e", command], { detached: true, stdio: "ignore" });
     writeFileSync(process.env.SCRIPTED_AGENT_PID_FILE, String(child.pid));
     console.error("no version here");
@@ -53,7 +55,7 @@ async function send(input, offered = tools) {
 if (mode === "hang") {
   // Neither the agent nor its command reacts to SIGTERM, and the command has its own session.
   process.on("SIGTERM", () => {});
-  const command = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)";
+  const command = `process.on('SIGTERM', () => {}); setTimeout(() => {}, ${LEFTOVER_MS})`;
   const child = spawn(process.execPath, ["-e", command], { detached: true, stdio: "inherit" });
   writeFileSync("pids.json", JSON.stringify([process.pid, child.pid]));
   setInterval(() => {}, 1000);
@@ -75,8 +77,8 @@ const [call] = (await send([user(prompt)])).filter((item) => item.type === "func
 if (mode === "duplicate") await send([user(prompt)]);
 if (mode === "stops-early") process.exit(0);
 if (mode === "leaves-process") {
-  // The parent of this process exits first, so only its working directory links it to the run.
-  const command = "setInterval(() => {}, 1000)";
+  // The parent of this process exits first, so only its working directory and its environment link it to the run.
+  const command = `setTimeout(() => {}, ${LEFTOVER_MS})`;
   const child = spawn(process.execPath, ["-e", command], { detached: true, stdio: "ignore" });
   child.unref();
   writeFileSync("pids.json", JSON.stringify([child.pid]));

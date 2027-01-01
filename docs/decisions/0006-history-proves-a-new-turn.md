@@ -12,6 +12,9 @@ The test announces the message of each turn before the agent gets it. Every requ
 contain all tool calls and replies that the model sent before, in the same order. The server compares them with
 what it really sent. The first request of the turn must also contain the message.
 
+The protocols do not promise that an agent keeps the input of a call exactly as it came. So the server takes the
+input from the first request that repeats the call, and compares every later request with it.
+
 The server decides once, when a request arrives, and keeps the reason of a rejection. Later messages and steps
 do not change it.
 
